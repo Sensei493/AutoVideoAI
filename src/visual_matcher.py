@@ -1,5 +1,6 @@
 
 """Sélectionne les médias les plus pertinents pour chaque scène."""
+
 from __future__ import annotations
 
 import re
@@ -17,10 +18,9 @@ STOP_WORDS = {
     "scene", "cinematic", "footage", "video", "image",
 }
 
-VIDEO_KEYS = (
-    "large", "medium", "small", "tiny",
-)
+VIDEO_KEYS = ("large", "medium", "small", "tiny")
 
+MIN_MATCH_SCORE = 40.0
 IMAGE_URL_KEYS = (
     "largeImageURL",
     "webformatURL",
@@ -111,7 +111,9 @@ def detect_media_type(candidate: dict) -> str:
     if isinstance(candidate.get("videos"), dict):
         return "video"
 
-    mime = str(candidate.get("mime", candidate.get("mime_type", ""))).lower()
+    mime = str(
+        candidate.get("mime", candidate.get("mime_type", ""))
+    ).lower()
 
     if mime.startswith("video/"):
         return "video"
@@ -126,14 +128,24 @@ def detect_media_type(candidate: dict) -> str:
 
 
 def candidate_text(candidate: dict) -> str:
-    """Rassemble les informations textuelles d'un média."""
+    """Utilise uniquement les métadonnées descriptives du média."""
+
     parts = []
 
-    for key in TEXT_KEYS:
+    for key in (
+        "title", "tags", "description",
+        "name", "alt", "caption",
+    ):
         value = candidate.get(key)
 
-        if isinstance(value, (str, int, float)):
-            parts.append(str(value))
+        if isinstance(value, str):
+            parts.append(value)
+
+        elif isinstance(value, list):
+            parts.extend(
+                str(item) for item in value
+                if isinstance(item, str)
+            )
 
     return " ".join(parts)
 
@@ -155,41 +167,294 @@ def _candidate_dimensions(candidate: dict) -> tuple[int, int]:
         return 0, 0
 
 
+# Mots de contexte : insuffisants pour identifier le sujet.
+CONTEXT_WORDS = {
+    "african", "africa", "savanna", "savannah",
+    "wildlife", "nature", "animal", "animals",
+    "grassland", "grass", "landscape", "wild",
+    "close", "up", "portrait", "background",
+    "natural", "outdoor", "beautiful",
+    "wildlife", "footage", "documentary",
+}
+
+# Les sujets animaux sont contrôlés séparément.
+ANIMAL_GROUPS = {
+    "lion": {"lion", "lions", "lioness", "lionesses"},
+    "gazelle": {"gazelle", "gazelles"},
+    "elephant": {"elephant", "elephants"},
+    "tiger": {"tiger", "tigers"},
+    "leopard": {"leopard", "leopards"},
+    "cheetah": {"cheetah", "cheetahs"},
+    "zebra": {"zebra", "zebras"},
+    "buffalo": {"buffalo", "buffaloes"},
+    "giraffe": {"giraffe", "giraffes"},
+    "kudu": {"kudu", "kudus"},
+    "meerkat": {"meerkat", "meerkats"},
+    "hyena": {"hyena", "hyenas"},
+    "antelope": {"antelope", "antelopes"},
+    "horse": {"horse", "horses"},
+    "dog": {"dog", "dogs"},
+    "cat": {"cat", "cats"},
+    "bird": {"bird", "birds"},
+    "fish": {"fish", "fishes"},
+}
+
+
+# Les véhicules sont contrôlés séparément des actions.
+VEHICLE_GROUPS = {
+    "car": {
+        "car", "cars", "racecar", "racecars",
+        "automobile", "automobiles",
+        "vehicle", "vehicles",
+        "voiture", "voitures",
+        "vehicule", "vehicules",
+    },
+    "motorcycle": {
+        "motorcycle", "motorcycles", "motorbike",
+        "motorbikes", "bike", "bikes", "moto",
+        "motos", "motocyclette",
+    },
+    "truck": {
+        "truck", "trucks", "lorry", "lorries",
+        "camion", "camions",
+    },
+    "bus": {"bus", "buses", "autobus"},
+    "airplane": {
+        "airplane", "airplanes", "aircraft",
+        "plane", "planes", "avion", "avions",
+    },
+    "helicopter": {
+        "helicopter", "helicopters",
+        "helicoptere", "helicopteres",
+    },
+}
+
+
+def _vehicle_subjects(words: set[str]) -> set[str]:
+    return {
+        name
+        for name, variants in VEHICLE_GROUPS.items()
+        if words & variants
+    }
+
+
+ACTION_GROUPS = {
+    "chase": {
+        "chase", "chasing", "pursuit", "pursuing",
+        "poursuit", "poursuivre", "pourchasse", "chasse",
+    },
+    "run": {
+        "run", "running", "sprinting", "sprint",
+        "court", "courir", "fuit", "fuir",
+    },
+    "stalk": {"stalk", "stalking", "sneaking"},
+    "pounce": {
+        "pounce", "pouncing", "leap", "leaping",
+        "bondit", "bondir", "saute",
+    },
+    "walk": {"walk", "walking", "marche", "marcher"},
+    "rest": {"rest", "resting", "lying", "sleeping"},
+    "graze": {"graze", "grazing", "broute"},
+    "fight": {"fight", "fighting", "combat"},
+    "drift": {
+        "drift", "drifting", "skid", "skidding",
+        "slide", "sliding", "derape", "derapant",
+        "glisse", "glisser", "glissant", "glissent",
+    },
+    "corner": {
+        "corner", "cornering", "turn", "turning",
+        "virage", "tournant", "tourne", "tourner",
+    },
+    "accelerate": {
+        "accelerate", "accelerating", "acceleration",
+        "accelerer", "accelere", "accelere",
+    },
+    "brake": {
+        "brake", "braking", "brakes",
+        "freine", "freiner", "freinage",
+    },
+    "drive": {
+        "drive", "driving", "conduit", "conduire",
+    },
+    "rain": {
+        "rain", "raining", "rainy", "rainfall",
+        "pluie", "pluvieux", "averse",
+    },
+    "takeoff": {
+        "takeoff", "airborne", "decolle", "decoller",
+    },
+}
+
+# Regroupe les différentes écritures d'un même concept.
+SEMANTIC_ALIASES = {
+    "car": {
+        "car", "cars", "racecar", "racecars",
+        "automobile", "automobiles", "vehicle",
+        "vehicles", "voiture", "voitures",
+        "vehicule", "vehicules",
+    },
+    "driver": {
+        "driver", "drivers", "pilot", "pilote",
+    },
+    "drift": {
+        "drift", "drifting", "skid", "skidding",
+        "slide", "sliding", "derape", "derapant",
+        "glisse", "glisser", "glissant", "glissent",
+    },
+    "corner": {
+        "corner", "cornering", "turn", "turning",
+        "virage", "tournant", "tourne", "tourner",
+    },
+    "accelerate": {
+        "accelerate", "accelerating", "acceleration",
+        "accelerer", "accelere",
+    },
+    "brake": {
+        "brake", "braking", "freine", "freiner",
+        "freinage",
+    },
+    "rain": {
+        "rain", "raining", "rainy", "rainfall",
+        "pluie", "pluvieux", "averse",
+    },
+    "road": {
+        "road", "track", "racetrack", "circuit",
+        "route", "piste", "circuit",
+    },
+    "speed": {
+        "speed", "fast", "rapid", "rapidly",
+        "highspeed", "vitesse", "rapide",
+        "rapidement",
+    },
+    "tire": {
+        "tire", "tires", "tyre", "tyres",
+        "pneu", "pneus",
+    },
+    "obstacle": {
+        "obstacle", "obstacles", "barrier",
+        "barriers", "barriere", "obstacle",
+    },
+}
+
+
+def _semantic_keywords(text: str) -> set[str]:
+    """Convertit les synonymes connus en concepts communs."""
+    words = extract_keywords(text)
+    normalized = set(words)
+
+    # Expressions anglaises composées.
+    normalized_text = normalize_text(text)
+
+    if re.search(r"\btaking off\b|\btake off\b|\btakes off\b", normalized_text):
+        normalized.add("takeoff")
+
+    for canonical, variants in SEMANTIC_ALIASES.items():
+        if words & variants:
+            normalized.add(canonical)
+
+    return normalized
+
+
+
+def _animal_subjects(words: set[str]) -> set[str]:
+    return {
+        name
+        for name, variants in ANIMAL_GROUPS.items()
+        if words & variants
+    }
+
+
+def _action_types(words: set[str]) -> set[str]:
+    return {
+        name
+        for name, variants in ACTION_GROUPS.items()
+        if words & variants
+    }
+
+
 def score_candidate(
     scene: dict,
     candidate: dict,
     used_urls: set[str] | None = None,
 ) -> float:
-    """Évalue la pertinence d'un média pour une scène. Score sur 100."""
+    """Évalue la pertinence sémantique d'un média."""
+
     query = str(scene.get("visual_query", ""))
     goal = str(scene.get("visual_goal", ""))
+    narration = str(scene.get("narration", ""))
 
-    query_words = extract_keywords(query)
-    goal_words = extract_keywords(goal)
+    qw = _semantic_keywords(query)
+    gw = _semantic_keywords(goal)
+    nw = _semantic_keywords(narration)
+    cw = _semantic_keywords(candidate_text(candidate))
 
-    candidate_words = extract_keywords(candidate_text(candidate))
+    if not qw:
+        qw = gw
 
-    if not query_words:
-        query_words = goal_words
-
-    if not query_words:
+    if not qw or not cw:
         return 0.0
 
-    # La recherche visuelle est prioritaire sur le texte général.
-    query_match = len(query_words & candidate_words) / len(query_words)
+    # 1. Vérification des sujets animaux.
+    wanted_animals = _animal_subjects(qw)
+    found_animals = _animal_subjects(cw)
 
-    goal_match = (
-        len(goal_words & candidate_words) / len(goal_words)
-        if goal_words else 0.0
+    if wanted_animals and not wanted_animals.issubset(found_animals):
+        return 0.0
+
+    # 2. Vérification des sujets automobiles et autres véhicules.
+    wanted_vehicles = _vehicle_subjects(qw)
+    found_vehicles = _vehicle_subjects(cw)
+
+    if wanted_vehicles and not wanted_vehicles.issubset(found_vehicles):
+        return 0.0
+
+    # 3. Priorité à l’action de la requête visuelle.
+    query_actions = _action_types(qw)
+    wanted_actions = query_actions or _action_types(nw)
+    found_actions = _action_types(cw)
+
+    if wanted_actions and not (wanted_actions & found_actions):
+        return 0.0
+
+    # 4. Mesure de la correspondance textuelle.
+    specific = qw - CONTEXT_WORDS
+
+    if not specific:
+        specific = qw
+
+    specific_match = len(specific & cw) / len(specific)
+    query_match = len(qw & cw) / len(qw)
+    goal_match = len(gw & cw) / len(gw) if gw else 0.0
+
+    # Les termes de la narration renforcent la correspondance.
+    narration_specific = nw - CONTEXT_WORDS
+    narration_match = (
+        len(narration_specific & cw) / len(narration_specific)
+        if narration_specific else 0.0
     )
 
-    score = (query_match * 75) + (goal_match * 15)
+    action_match = (
+        1.0 if wanted_actions & found_actions else 0.0
+    )
 
-    # Bonus pour les expressions exactes.
-    candidate_normalized = normalize_text(candidate_text(candidate))
-    query_normalized = normalize_text(query)
+    # 5. Un média doit au minimum correspondre au sujet.
+    # La présence de l'action recherchée peut compenser
+    # une requête Qwen imprécise.
+    if specific_match < 0.25 and not action_match:
+        return 0.0
 
-    if query_normalized and query_normalized in candidate_normalized:
+    if specific_match < 0.25 and narration_match < 0.20:
+        return 0.0
+
+    score = (
+        specific_match * 35
+        + query_match * 15
+        + goal_match * 5
+        + narration_match * 15
+        + action_match * 20
+    )
+
+    if wanted_animals and wanted_animals.issubset(found_animals):
         score += 10
 
     media_type = detect_media_type(candidate)
@@ -198,25 +463,17 @@ def score_candidate(
     ).lower()
 
     if preference == media_type:
-        score += 8
-    elif preference in {"video", "image"}:
-        score -= 8
+        score += 5
 
-    # Favorise les médias adaptés au format vertical.
     width, height = _candidate_dimensions(candidate)
 
     if width > 0 and height > 0:
-        ratio = height / width
-
-        if ratio >= 1.35:
-            score += 5
-        elif ratio < 0.75:
-            score -= 3
+        if height / width >= 1.2:
+            score += 3
 
         if min(width, height) < 400:
             score -= 8
 
-    # Évite de réutiliser le même média partout.
     url = get_candidate_url(candidate)
 
     if used_urls and url in used_urls:
@@ -239,18 +496,14 @@ def prepare_candidate(
     if not url:
         return None
 
-    variant = _get_video_variant(candidate)
     width, height = _candidate_dimensions(candidate)
-
     media_type = detect_media_type(candidate)
 
     return {
         "url": url,
         "media_type": media_type,
         "title": str(candidate.get("title", candidate.get("tags", ""))),
-        "description": str(
-            candidate.get("description", "")
-        ),
+        "description": str(candidate.get("description", "")),
         "source": str(
             candidate.get("source", candidate.get("provider", "unknown"))
         ),
@@ -284,7 +537,10 @@ def _search(
         if not isinstance(results, list):
             return []
 
-        return [item for item in results if isinstance(item, dict)]
+        return [
+            item for item in results
+            if isinstance(item, dict)
+        ]
 
     except Exception as error:
         print(
@@ -331,14 +587,12 @@ def match_scenes(
         video_results = []
         image_results = []
 
-        # Recherche prioritaire selon le storyboard.
         if preference in {"video", "either"}:
             video_results = _search(video_searcher, query)
 
         if preference in {"image", "either"}:
             image_results = _search(image_searcher, query)
 
-        # Si le média préféré est absent, on tente l'autre type.
         if preference == "video" and not video_results:
             image_results = _search(image_searcher, query)
 
@@ -353,7 +607,30 @@ def match_scenes(
             if prepared:
                 candidates.append(prepared)
 
-        # Élimine les doublons d'URL.
+        # Recherche de secours avec une requête reformulée.
+        if not any(c["score"] >= MIN_MATCH_SCORE for c in candidates):
+
+            print("[VISUAL] Recherche de secours...")
+
+            fallback_query = query
+            normalized_query = query.lower()
+
+            if "family" in normalized_query and "sunny" in normalized_query:
+                fallback_query = "family outdoors summer sunshine"
+
+            if fallback_query != query:
+                print(f"[VISUAL] Nouvelle requête : {fallback_query}")
+
+                for searcher in (image_searcher, video_searcher):
+                    extra = _search(searcher, fallback_query)
+
+                    for raw in extra:
+                        prepared = prepare_candidate(raw, scene, used_urls)
+
+                        if prepared:
+                            candidates.append(prepared)
+
+        # Élimination des doublons d'URL.
         unique = {}
 
         for candidate in candidates:
@@ -371,7 +648,23 @@ def match_scenes(
             reverse=True,
         )
 
-        selected = ranked[0] if ranked else None
+        # On ne conserve que les correspondances suffisamment pertinentes.
+        qualified = [
+            candidate
+            for candidate in ranked
+            if candidate["score"] >= MIN_MATCH_SCORE
+        ]
+
+        print("[VISUAL] Meilleurs candidats :")
+
+        for candidate in ranked[:5]:
+            print(
+                f"  - {candidate.get('title') or 'Sans titre'}"
+                f" | {candidate['media_type']}"
+                f" | Score : {candidate['score']}/100"
+            )
+
+        selected = qualified[0] if qualified else None
 
         if selected:
             used_urls.add(selected["url"])
@@ -381,11 +674,16 @@ def match_scenes(
                 f"| Score : {selected['score']}/100"
             )
         else:
-            print("[VISUAL] Aucun média pertinent trouvé.")
+            best_score = ranked[0]["score"] if ranked else 0
+
+            print(
+                f"[VISUAL] Aucun média suffisamment pertinent. "
+                f"Meilleur score : {best_score}/100"
+            )
 
         result = dict(scene)
         result["selected_media"] = selected
-        result["media_alternatives"] = ranked[
+        result["media_alternatives"] = qualified[
             1:1 + alternatives_per_scene
         ]
         result["match_status"] = (

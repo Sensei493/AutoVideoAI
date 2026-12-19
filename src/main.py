@@ -1,3 +1,4 @@
+from script_generator import generate_script as generate_script_ai
 import asyncio
 import json
 import re
@@ -16,6 +17,7 @@ import edge_tts
 from content_analyzer import analyze_content
 from scene_planner import plan_scenes
 from visual_matcher import match_scenes
+from media_downloader import download_matched_scenes
 from audio_director import build_audio_plan
 from video_editor import render_video as render_scene_video
 
@@ -119,19 +121,23 @@ def choose_style():
 
 
 def generate_script(topic, duration, style):
+    print("\n[1/5] Generation du script avec Qwen...")
 
-    style_info = STYLE_CONFIG[style]
-    print(f"\n[1/5] Generation du script avec Qwen - {style_info['label']}...")
+    try:
+        script = generate_script_ai(
+            topic=topic,
+            duration=duration,
+            style=style,
+            ollama_url=OLLAMA_URL,
+            model=MODEL,
+        )
 
-    target_words = round(duration * 2.2)
-    tolerance = max(8, round(target_words * 0.25))
-    min_words = target_words - tolerance
-    max_words = target_words + tolerance
 
-    feedback = ""
-    best_script = None
-    best_count = None
-    attempts = 5
+        return script
+
+    except Exception as error:
+        print(f"\nErreur pendant la generation du script : {error}")
+        raise
 
     def clean_script(raw_text):
         text = raw_text.strip()
@@ -1560,9 +1566,10 @@ async def main():
         # 1. Script
         print("\n[1/7] Generation du script avec Qwen...")
         script = generate_script(topic, duration, style)
+
         print("\n========== SCRIPT GENERE ==========\n")
         print(script)
-        print("\n===================================\n")
+        print("\\n===================================\\n")
 
         approval = input("Valider ce script pour generer la video ? (o/n) : ").strip().lower()
         if approval != "o":

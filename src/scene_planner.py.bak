@@ -1,0 +1,353 @@
+"""Construit un storyboard et des requêtes visuelles pour chaque scène."""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+import urllib.request
+import urllib.error
+from typing import Any
+
+
+OLLAMA_URL = "http://localhost:11434/api/generate"
+MODEL = "qwen2.5:3b"
+
+
+STOP_WORDS = {
+    "the", "and", "for", "with", "from", "that", "this",
+    "dans", "avec", "pour", "une", "des", "les", "qui",
+    "est", "sont", "sur", "son", "ses", "leur", "leurs",
+    "alors", "mais", "puis", "comme", "tout", "tous",
+    "lion", "gazelle", "savane",
+}
+
+
+def split_script(script: str) -> list[str]:
+    return [
+        part.strip()
+        for part in re.split(r"(?<=[.!?])\s+", script.strip())
+        if part.strip()
+    ]
+
+
+def _normalize(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text.casefold())
+    text = "".join(
+        char for char in text
+        if not unicodedata.combining(char)
+    )
+    return re.sub(r"[^a-z0-9 ]+", " ", text)
+
+
+def _request_plan(prompt: str, timeout: int = 150) -> Any:
+    payload = {
+        "model": MODEL,
+        "prompt": prompt,
+        "stream": False,
+        "format": "json",
+        "options": {
+            "temperature": 0.15,
+            "top_p": 0.8,
+            "num_predict": 1600,
+        },
+    }
+
+    request = urllib.request.Request(
+        OLLAMA_URL,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        result = json.loads(response.read().decode("utf-8"))
+
+    return json.loads(result.get("response", "[]"))
+
+
+
+
+def _infer_visual_query(topic: str, sentence: str) -> str:
+    """Identifie le sujet principal et l'action de la scène."""
+
+    text = _normalize(sentence)
+    context = _normalize(topic)
+
+    # 1. Décors et ambiances : ne pas imposer un animal à chaque scène.
+    if any(word in text for word in (
+        "soleil levant", "lever du soleil", "aube", "aurore"
+    )):
+        return "African savanna sunrise landscape"
+
+    if any(word in text for word in (
+        "coucher du soleil", "soleil couchant"
+    )):
+        return "African savanna sunset landscape"
+
+    # 2. Le lion est prioritaire lorsqu'il est explicitement dans la phrase.
+    if "lion" in text:
+        if any(word in text for word in (
+            "poursuite", "poursuit", "poursuivre", "poursuivant", "chasse", "chasser", "pourchasse",
+            "lance", "charge", "attaque"
+        )):
+            return "lion chasing gazelle African savanna"
+
+        if any(word in text for word in (
+            "saute", "sauter", "bondit", "bondir"
+        )):
+            return "lion preparing to pounce on gazelle"
+
+        if any(word in text for word in (
+            "redresse", "debout", "dresse", "rugissement",
+            "rugir"
+        )):
+            return "African lion standing savanna"
+
+        if any(word in text for word in (
+            "guette", "observe", "epie", "traque", "rampe"
+        )):
+            return "lion stalking gazelle tall grass"
+
+        if any(word in text for word in (
+            "marche", "avance", "approche"
+        )):
+            return "African lion walking savanna"
+
+        return "African lion close up wildlife"
+
+    # 3. La gazelle lorsqu'elle est le sujet principal.
+    if "gazelle" in text:
+        if any(word in text for word in (
+            "court", "fuit", "echappe", "enfuit"
+        )):
+            return "gazelle running African grassland"
+
+        if any(word in text for word in (
+            "broute", "mange"
+        )):
+            return "gazelle grazing African savanna"
+
+        return "gazelle standing African savanna"
+
+    # 4. Dernier recours à partir du sujet général.
+
+    words = [
+        word for word in text.split()
+        if len(word) >= 3 and word not in STOP_WORDS
+    ]
+
+    return " ".join(words[:6]) or "nature wildlife documentary"
+
+
+
+def _fallback_plan(
+    topic: str,
+    script: str,
+    analysis: dict[str, Any],
+) -> list[dict[str, Any]]:
+
+    scenes = []
+    content_type = analysis.get("content_type", "story")
+    is_fight = content_type == "fight"
+
+    for index, sentence in enumerate(split_script(script)):
+        lower = _normalize(sentence)
+
+        action_words = (
+            "frappe", "coup", "attaque", "esquive",
+            "explose", "tombe", "combat", "affronte",
+            "saute", "charge", "court", "poursuit",
+        )
+
+        action = any(word in lower for word in action_words)
+
+        scenes.append({
+            "scene_id": index + 1,
+            "narration": sentence,
+            "visual_query": _infer_visual_query(topic, sentence),
+            "media_preference": (
+                "video" if action else "either"
+            ),
+            "narration_mode": "keep",
+            "subtitles": analysis.get("subtitle_mode") != "remove",
+            "sound_effects": (
+                ["whoosh", "movement sound"]
+                if action and is_fight else []
+            ),
+            "music": analysis.get("music_mood", "normal"),
+            "visual_goal": (
+                "Show the main subject and action clearly"
+            ),
+        })
+
+    return scenes
+
+
+def _clean_query(
+    topic: str,
+    sentence: str,
+    generated_query: str,
+) -> str:
+    """Nettoie et contrôle la requête visuelle produite par Qwen."""
+
+    query = generated_query.strip().strip('"\'')
+    query = re.sub(
+        r"\b(cinematic scene|cinematic|footage|video|image)\b",
+        "",
+        query,
+        flags=re.IGNORECASE,
+    )
+    query = re.sub(r"\s+", " ", query).strip(" ,.-")
+
+    words = query.split()
+
+    # Une requête trop longue est souvent une phrase de narration.
+    if not 2 <= len(words) <= 9:
+        query = _infer_visual_query(topic, sentence)
+
+    # Évite les requêtes composées de phrases entières.
+    if len(query) > 100:
+        query = _infer_visual_query(topic, sentence)
+
+    return query or _infer_visual_query(topic, sentence)
+
+
+def plan_scenes(
+    topic: str,
+    script: str,
+    analysis: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Crée une liste de scènes validée."""
+
+    sentences = split_script(script)
+
+    if not sentences:
+        return []
+
+    prompt = f"""
+Tu es un réalisateur spécialisé dans les vidéos documentaires animalières
+et les vidéos courtes verticales.
+
+Crée exactement {len(sentences)} scènes dans le même ordre que les phrases.
+
+SUJET : {topic}
+ANALYSE : {json.dumps(analysis, ensure_ascii=False)}
+NARRATION : {json.dumps(sentences, ensure_ascii=False)}
+
+Pour chaque phrase :
+1. Identifie le sujet réellement visible.
+2. Identifie son action précise.
+3. Écris une requête de recherche visuelle en anglais.
+4. Utilise seulement 3 à 7 mots concrets.
+5. Ne recopie jamais la narration.
+6. Ne répète pas le sujet complet inutilement.
+7. Conserve la cohérence des personnages et du lieu.
+8. Choisis video pour les mouvements et image pour les portraits
+   ou paysages fixes.
+9. N'invente aucune action absente de la narration.
+10. Ne montre pas un animal absent de la phrase, sauf si
+    son identité est nécessaire pour comprendre une action.
+11. Si la phrase décrit une poursuite, recherche une poursuite,
+    pas un animal immobile.
+12. Conserve le même environnement pour toutes les scènes.
+13. Les requêtes doivent décrire ce qui est réellement visible.
+14. Évite les requêtes génériques qui perdent l'action principale.
+
+Exemples de bonnes requêtes :
+- African lion standing savanna
+- lion chasing gazelle
+- gazelle running grassland
+- lion stalking prey tall grass
+- lion resting under tree
+
+Retourne uniquement un tableau JSON.
+Chaque objet doit contenir :
+scene_id, visual_query, media_preference, narration_mode,
+subtitles, sound_effects, music, visual_goal.
+
+visual_goal doit être une courte phrase en anglais.
+"""
+
+    try:
+        raw = _request_plan(prompt)
+
+        if isinstance(raw, dict):
+            raw = raw.get("scenes", [])
+
+        if not isinstance(raw, list) or len(raw) != len(sentences):
+            raise ValueError("Nombre de scènes incorrect.")
+
+        valid = []
+
+        for index, item in enumerate(raw):
+            if not isinstance(item, dict):
+                raise ValueError("Scène JSON invalide.")
+
+            media = str(
+                item.get("media_preference", "either")
+            ).lower()
+
+            narration_mode = str(
+                item.get("narration_mode", "keep")
+            ).lower()
+
+            music = str(item.get("music", "normal")).lower()
+
+            if media not in {"video", "image", "either"}:
+                media = "either"
+
+            if narration_mode not in {"keep", "optional", "remove"}:
+                narration_mode = "keep"
+
+            if music not in {"normal", "low", "none"}:
+                music = "normal"
+
+            effects = item.get("sound_effects", [])
+
+            if not isinstance(effects, list):
+                effects = []
+
+            query = _clean_query(
+                topic,
+                sentences[index],
+                str(item.get("visual_query", "")),
+            )
+
+            valid.append({
+                "scene_id": index + 1,
+                "narration": sentences[index],
+                "visual_query": query,
+                "media_preference": media,
+                "narration_mode": narration_mode,
+                "subtitles": bool(item.get("subtitles", True)),
+                "sound_effects": [
+                    str(effect).strip()[:80]
+                    for effect in effects[:4]
+                    if str(effect).strip()
+                ],
+                "music": music,
+                "visual_goal": str(
+                    item.get(
+                        "visual_goal",
+                        "Show the subject and action clearly",
+                    )
+                ).strip()[:180],
+            })
+
+        return valid
+
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        ValueError,
+        json.JSONDecodeError,
+        TypeError,
+    ) as error:
+
+        print(
+    f"[STORYBOARD] Erreur Qwen : "
+    f"{type(error).__name__}: {error}"
+)
+
+        return _fallback_plan(topic, script, analysis)

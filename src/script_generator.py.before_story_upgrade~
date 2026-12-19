@@ -1,0 +1,514 @@
+"""
+AutoVideoAI - Script Generator
+Génération de narration française calibrée sur la durée.
+Utilise uniquement Python et Ollama local.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import urllib.error
+import urllib.request
+
+
+DEFAULT_OLLAMA_URL = "http://localhost:11434/api/generate"
+DEFAULT_MODEL = "qwen2.5:3b"
+
+
+def count_words(text: str) -> int:
+    """Compte les mots de narration."""
+    return len(re.findall(r"\b[\wÀ-ÖØ-öø-ÿ'-]+\b", text, flags=re.UNICODE))
+
+
+def _clean_narration(text: str) -> str:
+    """Nettoie la réponse de Qwen."""
+    text = re.sub(
+        r"<think>.*?</think>",
+        " ",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    text = text.replace("```", " ")
+
+    cleaned_lines = []
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+
+        if not line:
+            continue
+
+        if re.match(
+            r"^(?:partie\s*\d+|sc[eè]ne\s*\d+|"
+            r"(?:\d+[.)]\s*)?(?:accroche|introduction|contexte|"
+            r"mont[ée]e|d[ée]veloppement|climax|payoff|conclusion)\s*:?)$",
+            line,
+            flags=re.IGNORECASE,
+        ):
+            continue
+
+        line = re.sub(r"^\s*(?:[-*•]+|\d+[.)])\s*", "", line)
+        line = re.sub(
+            r"^(?:Narration|Voix off|Script)\s*:\s*",
+            "",
+            line,
+            flags=re.I,
+        )
+
+        cleaned_lines.append(line)
+
+    text = " ".join(cleaned_lines)
+    text = re.sub(r"\s+", " ", text)
+
+    return text.strip(" \t\n\"'`")
+
+
+def _call_ollama(
+    prompt: str,
+    ollama_url: str,
+    model: str,
+    num_predict: int,
+    timeout: int = 180,
+) -> str:
+    """Appelle le modèle Ollama local."""
+
+    payload = {
+        "model": model,
+        "prompt": prompt,
+        "stream": False,
+        "options": {
+            "temperature": 0.68,
+            "top_p": 0.9,
+            "repeat_penalty": 1.12,
+            "num_predict": num_predict,
+        },
+    }
+
+    request = urllib.request.Request(
+        ollama_url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            result = json.loads(response.read().decode("utf-8"))
+
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            "Impossible de joindre Ollama. Vérifie qu'Ollama est démarré "
+            "et que le modèle est disponible."
+        ) from exc
+
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise RuntimeError(
+            "Ollama a renvoyé une réponse illisible."
+        ) from exc
+
+    answer = result.get("response", "")
+
+    if not isinstance(answer, str) or not answer.strip():
+        raise RuntimeError("Ollama n'a généré aucun texte.")
+
+    return answer.strip()
+
+
+def _segment_objectives(segment_count: int) -> list[str]:
+    """Définit la progression narrative."""
+
+    if segment_count == 2:
+        return [
+            "Accroche immédiate, présentation du sujet et mise en place du contexte.",
+            "Développement, moment fort et conclusion mémorable.",
+        ]
+
+    if segment_count == 3:
+        return [
+            "Accroche immédiate et présentation du sujet.",
+            "Développement avec des détails concrets et une montée progressive.",
+            "Moment fort, conséquence et conclusion.",
+        ]
+
+    objectives = [
+        "Accroche immédiate qui donne envie de regarder.",
+        "Présentation du sujet, des personnages ou du lieu.",
+        "Début de l'action et premier élément surprenant.",
+        "Montée de la tension avec des détails concrets.",
+        "Accélération de l'action.",
+        "Moment le plus intense de l'histoire.",
+        "Conséquences et résolution.",
+        "Conclusion marquante.",
+    ]
+
+    return [
+        objectives[min(i, len(objectives) - 1)]
+        for i in range(segment_count)
+    ]
+
+
+def _style_instruction(style: str) -> str:
+    styles = {
+        "cinematic": (
+            "Narration cinématique, immersive et émotionnelle. "
+            "Utilise des images mentales fortes et un rythme maîtrisé."
+        ),
+        "cinematic storytelling": (
+            "Narration cinématique, immersive et émotionnelle. "
+            "Utilise des images mentales fortes et un rythme maîtrisé."
+        ),
+        "dynamic": (
+            "Narration dynamique, phrases rythmées, énergie et tension. "
+            "Évite les répétitions."
+        ),
+        "dynamic edit": (
+            "Narration dynamique, phrases rythmées, énergie et tension. "
+            "Évite les répétitions."
+        ),
+        "explainer": (
+            "Narration explicative, claire et accessible. "
+            "Progression logique et exemples concrets."
+        ),
+    }
+
+    return styles.get(
+        style.lower().strip(),
+        f"Respecte ce style : {style}. Reste naturel.",
+    )
+
+
+def _generate_segment(
+    topic: str,
+    objective: str,
+    target: int,
+    index: int,
+    total: int,
+    previous_context: str,
+    style_instruction: str,
+    ollama_url: str,
+    model: str,
+    max_attempts: int,
+) -> str:
+
+    minimum = max(12, math.floor(target * 0.85))
+    maximum = math.ceil(target * 1.15)
+
+    best_candidate = ""
+    best_distance = float("inf")
+
+    for attempt in range(1, max_attempts + 1):
+
+        correction = ""
+
+        if best_candidate:
+            current = count_words(best_candidate)
+
+            if current < minimum:
+                correction = (
+                    f"La réponse précédente était trop courte : {current} mots. "
+                    f"Développe avec des informations utiles."
+                )
+            else:
+                correction = (
+                    f"La réponse précédente était trop longue : {current} mots. "
+                    f"Rends-la plus concise."
+                )
+
+        prompt = f"""
+Tu es un scénariste professionnel de vidéos courtes en français.
+
+SUJET : {topic}
+
+STYLE :
+{style_instruction}
+
+PARTIE : {index}/{total}
+
+OBJECTIF NARRATIF :
+{objective}
+
+LONGUEUR IMPÉRATIVE :
+Écris entre {minimum} et {maximum} mots.
+La cible idéale est {target} mots.
+
+CONTINUITÉ :
+{previous_context or "C'est le début de la vidéo."}
+
+CORRECTION :
+{correction or "Aucune correction précédente."}
+
+RÈGLES :
+- Écris uniquement la narration à prononcer.
+- Aucun titre, numéro, liste ou commentaire.
+- Utilise un français naturel et grammaticalement correct.
+- Chaque phrase doit apporter une information ou faire avancer le récit.
+- Évite les répétitions et les formulations artificielles.
+- N'invente pas de faits précis présentés comme vérifiés.
+- N'invente pas d'armes, d'objets ou de détails inutiles.
+- Pour une fiction, respecte les éléments connus du sujet.
+- Pour un scénario hypothétique, ne le présente pas comme un fait réel.
+- Ne termine pas brutalement la partie.
+- Respecte réellement le nombre de mots demandé.
+
+Rédige maintenant cette partie.
+""".strip()
+
+        print(
+            f"  Partie {index}/{total}, tentative "
+            f"{attempt}/{max_attempts}..."
+        )
+
+        raw = _call_ollama(
+            prompt,
+            ollama_url,
+            model,
+            num_predict=max(220, target * 7),
+        )
+
+        candidate = _clean_narration(raw)
+        words = count_words(candidate)
+
+        print(f"    {words} mots générés (objectif : {target}).")
+
+        distance = abs(target - words)
+
+        if candidate and distance < best_distance:
+            best_candidate = candidate
+            best_distance = distance
+
+        if minimum <= words <= maximum:
+            return candidate
+
+    if not best_candidate:
+        raise RuntimeError(
+            f"Impossible de générer la partie {index}."
+        )
+
+    print(
+        f"  Meilleure tentative conservée pour la partie {index} : "
+        f"{count_words(best_candidate)} mots."
+    )
+
+    return best_candidate
+
+
+def _repair_final_script(
+    topic: str,
+    script: str,
+    target_words: int,
+    min_words: int,
+    max_words: int,
+    style_instruction: str,
+    ollama_url: str,
+    model: str,
+    attempts: int,
+) -> str:
+    """Corrige la longueur du script complet sans remplissage artificiel."""
+
+    best_script = script
+    best_distance = abs(target_words - count_words(script))
+
+    for attempt in range(1, attempts + 1):
+
+        current_count = count_words(best_script)
+
+        if min_words <= current_count <= max_words:
+            return best_script
+
+        if current_count < min_words:
+            instruction = (
+                "Le texte est trop court. Développe les passages importants "
+                "avec des détails pertinents, des transitions naturelles "
+                "et des informations utiles."
+            )
+        else:
+            instruction = (
+                "Le texte est trop long. Supprime les répétitions et "
+                "raccourcis les phrases sans supprimer les informations essentielles."
+            )
+
+        prompt = f"""
+Tu es un scénariste professionnel francophone.
+
+SUJET : {topic}
+STYLE : {style_instruction}
+
+Voici une narration à corriger :
+{best_script}
+
+OBJECTIF :
+Réécris toute la narration pour obtenir idéalement {target_words} mots.
+
+PLAGE OBLIGATOIRE :
+Entre {min_words} et {max_words} mots.
+
+CORRECTION :
+{instruction}
+
+CONSIGNES :
+- Conserve le sujet et le sens du texte.
+- Conserve la progression narrative.
+- Ne crée pas de nouveaux faits non justifiés.
+- Ne répète pas artificiellement les mêmes idées.
+- Utilise un français naturel, fluide et oral.
+- N'ajoute aucun titre, numéro ou commentaire.
+- Retourne uniquement la narration complète.
+""".strip()
+
+        print(
+            f"  Correction finale {attempt}/{attempts} "
+            f"(actuellement {current_count} mots)..."
+        )
+
+        raw = _call_ollama(
+            prompt,
+            ollama_url,
+            model,
+            num_predict=max(300, target_words * 7),
+        )
+
+        candidate = _clean_narration(raw)
+        words = count_words(candidate)
+
+        print(f"    Nouvelle version : {words} mots.")
+
+        if not candidate:
+            continue
+
+        distance = abs(target_words - words)
+
+        if distance < best_distance:
+            best_script = candidate
+            best_distance = distance
+
+        if min_words <= words <= max_words:
+            return candidate
+
+    return best_script
+
+
+def generate_script(
+    topic: str,
+    duration: int,
+    style: str = "cinematic",
+    ollama_url: str = DEFAULT_OLLAMA_URL,
+    model: str = DEFAULT_MODEL,
+    min_ratio: float = 0.85,
+    max_attempts: int = 5,
+) -> str:
+    """
+    Génère une narration française adaptée à la durée demandée.
+
+    Refuse le script si sa longueur finale est insuffisante.
+    """
+
+    topic = (topic or "").strip()
+
+    if not topic:
+        raise ValueError("Le sujet ne peut pas être vide.")
+
+    if duration <= 0:
+        raise ValueError("La durée doit être supérieure à zéro.")
+
+    # Environ 132 mots par minute.
+    target_words = max(25, round(duration * 2.2))
+
+    min_words = math.floor(target_words * min_ratio)
+    max_words = math.ceil(target_words * 1.15)
+
+    segment_count = max(
+        2,
+        min(8, math.ceil(target_words / 55)),
+    )
+
+    objectives = _segment_objectives(segment_count)
+
+    base_size, remainder = divmod(
+        target_words,
+        segment_count,
+    )
+
+    segment_targets = [
+        base_size + (1 if i < remainder else 0)
+        for i in range(segment_count)
+    ]
+
+    style_instruction = _style_instruction(style)
+
+    print(
+        f"Objectif : {target_words} mots "
+        f"(plage finale souhaitée : {min_words}-{max_words}), "
+        f"{segment_count} parties."
+    )
+
+    segments = []
+
+    for index, (objective, target) in enumerate(
+        zip(objectives, segment_targets),
+        start=1,
+    ):
+        previous_context = (
+            segments[-1][-500:]
+            if segments
+            else ""
+        )
+
+        segment = _generate_segment(
+            topic=topic,
+            objective=objective,
+            target=target,
+            index=index,
+            total=segment_count,
+            previous_context=previous_context,
+            style_instruction=style_instruction,
+            ollama_url=ollama_url,
+            model=model,
+            max_attempts=max_attempts,
+        )
+
+        segments.append(segment)
+
+    script = " ".join(segments)
+    script = re.sub(r"\s+", " ", script).strip()
+
+    initial_count = count_words(script)
+
+    print(
+        f"\nAssemblage : {initial_count} mots "
+        f"(objectif : {target_words})."
+    )
+
+    if not min_words <= initial_count <= max_words:
+        print("\nLongueur insuffisante ou excessive : correction du script...")
+
+        script = _repair_final_script(
+            topic=topic,
+            script=script,
+            target_words=target_words,
+            min_words=min_words,
+            max_words=max_words,
+            style_instruction=style_instruction,
+            ollama_url=ollama_url,
+            model=model,
+            attempts=2,
+        )
+
+    script = re.sub(r"\s+", " ", script).strip()
+    final_count = count_words(script)
+
+    print(
+        f"\nScript final : {final_count} mots "
+        f"(objectif : {target_words}, "
+        f"plage : {min_words}-{max_words})."
+    )
+
+    if not min_words <= final_count <= max_words:
+        raise RuntimeError(
+            f"Script refusé : {final_count} mots générés pour une cible de "
+            f"{target_words} (plage autorisée : {min_words}-{max_words}). "
+            "La génération n'a pas atteint la longueur nécessaire."
+        )
+
+    return script

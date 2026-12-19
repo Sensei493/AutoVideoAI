@@ -13,6 +13,40 @@ MODEL = "qwen2.5:3b"
 VALID_TYPES = {"story", "joke", "fight", "explainer", "documentary", "other"}
 VALID_MODES = {"keep", "reduce", "optional", "remove"}
 
+CHASE_TERMS = (
+    "poursuit", "poursuis", "poursuivre", "poursuite",
+    "chasse", "chasser", "pourchasse", "traque",
+    "fuit", "fuir", "enfuit", "echappe", "echapper",
+    "chase", "chasing", "pursuit", "pursuing",
+)
+
+REAL_FIGHT_TERMS = (
+    "combat", "combats", "se bat", "bataille",
+    "affrontement", "affronte", "duel", "bagarre",
+    "fight", "fighting", "battle", "brawl",
+)
+
+ANIMAL_TERMS = (
+    "lion", "lionne", "gazelle", "elephant",
+    "tigre", "leopard", "guepard", "zebre",
+    "girafe", "hyene", "antilope", "buffalo",
+    "animal", "animaux", "wildlife",
+)
+
+
+def _is_chase_without_fight(topic: str, script: str) -> bool:
+    text = f"{topic} {script}".casefold()
+    return (
+        any(term in text for term in CHASE_TERMS)
+        and not any(term in text for term in REAL_FIGHT_TERMS)
+    )
+
+
+def _is_animal_content(topic: str, script: str) -> bool:
+    text = f"{topic} {script}".casefold()
+    return any(term in text for term in ANIMAL_TERMS)
+
+
 
 def _ollama_json(prompt: str, timeout: int = 120) -> dict[str, Any]:
     payload = {
@@ -38,10 +72,13 @@ def _ollama_json(prompt: str, timeout: int = 120) -> dict[str, Any]:
 
 def _fallback_analysis(topic: str, script: str) -> dict[str, Any]:
     text = f"{topic} {script}".casefold()
+    is_chase = _is_chase_without_fight(topic, script)
     fight_terms = ("combat", "fight", "bataille", "affronte", "attaque", "frappe", "goku", "vegeta", "naruto", "duel", "battle")
     joke_terms = ("blague", "humour", "drôle", "drole", "rigole", "comique", "chute", "punchline")
     explainer_terms = ("comment", "pourquoi", "explication", "explique", "fonctionnement", "définition", "definition", "tutoriel")
-    if any(term in text for term in fight_terms):
+    if is_chase:
+        content_type = "documentary" if _is_animal_content(topic, script) else "story"
+    elif any(term in text for term in fight_terms):
         content_type = "fight"
     elif any(term in text for term in joke_terms):
         content_type = "joke"
@@ -54,8 +91,8 @@ def _fallback_analysis(topic: str, script: str) -> dict[str, Any]:
         "content_type": content_type,
         "narration_mode": "keep",
         "subtitle_mode": "optional" if content_type == "fight" else "keep",
-        "music_mood": "epic" if content_type == "fight" else "playful" if content_type == "joke" else "cinematic",
-        "sound_effects": content_type == "fight",
+        "music_mood": "tense" if is_chase else "epic" if content_type == "fight" else "playful" if content_type == "joke" else "cinematic",
+        "sound_effects": content_type == "fight" or is_chase,
         "visual_style": "anime action sequence" if any(x in text for x in ("goku", "vegeta", "naruto", "anime", "animé")) else "photorealistic cinematic footage",
         "reason": "Analyse de secours par mots-clés ; l'analyse Qwen n'était pas disponible.",
     }
@@ -101,12 +138,25 @@ Retourne uniquement un objet JSON avec exactement ces champs :
     mood = str(data.get("music_mood", fallback["music_mood"])).lower()
     if content_type not in VALID_TYPES:
         content_type = fallback["content_type"]
+    if _is_chase_without_fight(topic, script):
+        content_type = (
+            "documentary"
+            if _is_animal_content(topic, script)
+            else "story"
+        )
     if narration not in VALID_MODES:
         narration = "keep"
     if subtitles not in VALID_MODES:
         subtitles = "keep"
     if mood not in {"cinematic", "playful", "epic", "tense", "calm", "none"}:
         mood = fallback["music_mood"]
+
+    # Priorité aux règles audio liées à la nature réelle de l'action.
+    text_for_audio = f"{topic} {script}".casefold()
+    if _is_chase_without_fight(topic, script):
+        mood = "tense"
+    elif any(term in text_for_audio for term in REAL_FIGHT_TERMS):
+        mood = "epic"
 
     return {
         "content_type": content_type,
