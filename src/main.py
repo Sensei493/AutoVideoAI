@@ -450,28 +450,73 @@ def build_visual_search_queries(topic):
 
 
 def search_commons_files(query, limit=20):
-    """Retourne des pages de fichiers Wikimedia Commons pour une recherche."""
-    params = {
-        "action": "query",
-        "list": "search",
-        "srsearch": query,
-        "srnamespace": 6,
-        "srlimit": limit,
-        "srwhat": "text",
-        "format": "json",
-        "formatversion": 2,
-    }
-    url = "https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode(params)
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "AutoVideoAI/2.1 (local video creator; educational project)",
-            "Accept": "application/json",
-        },
-    )
-    with urllib.request.urlopen(request, timeout=35) as response:
-        data = json.loads(response.read().decode("utf-8"))
-    return data.get("query", {}).get("search", [])
+    """Recherche Commons avec nouvelles tentatives et requêtes de secours."""
+    import time
+
+    def request_search(search_query):
+        params = {
+            "action": "query",
+            "list": "search",
+            "srsearch": search_query,
+            "srnamespace": 6,
+            "srlimit": limit,
+            "srwhat": "text",
+            "format": "json",
+            "formatversion": 2,
+        }
+
+        url = "https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode(params)
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "AutoVideoAI/3.0 (educational video project; contact: local)",
+                "Accept": "application/json",
+            },
+        )
+
+        with urllib.request.urlopen(request, timeout=25) as response:
+            data = json.loads(response.read().decode("utf-8"))
+
+        if data.get("error"):
+            raise RuntimeError(data["error"].get("info", "Erreur API Commons"))
+
+        return data.get("query", {}).get("search", [])
+
+    query = str(query or "").strip()
+    if not query:
+        return []
+
+    words = query.split()
+    fallback_queries = [query]
+
+    if len(words) > 1:
+        fallback_queries.extend(words[:3])
+
+    seen_queries = set()
+    unique_queries = []
+    for item in fallback_queries:
+        key = item.casefold()
+        if key not in seen_queries:
+            seen_queries.add(key)
+            unique_queries.append(item)
+
+    for search_query in unique_queries:
+        for attempt in range(3):
+            try:
+                results = request_search(search_query)
+                if results:
+                    return results
+                break
+            except Exception as exc:
+                if attempt < 2:
+                    time.sleep(attempt + 1)
+                else:
+                    print(
+                        f"[Commons] Recherche indisponible "
+                        f"pour '{search_query}' : {exc}"
+                    )
+
+    return []
 
 
 def build_scene_visual_queries(topic, script=None, max_queries=8):
@@ -711,6 +756,237 @@ def search_pixabay_videos(query, per_page=20):
     return payload.get("hits", []) if payload else []
 
 
+
+def search_pexels_videos(query, per_page=20):
+    """Recherche des vidéos Pexels. Fonction inactive sans clé API."""
+    api_key = os.environ.get("PEXELS_API_KEY", "").strip()
+    if not api_key:
+        return []
+
+    params = {
+        "query": str(query)[:100],
+        "orientation": "portrait",
+        "per_page": min(max(1, per_page), 80),
+        "locale": "fr-FR",
+    }
+
+    cache_key = hashlib.sha256(
+        json.dumps(params, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    cache_file = PIXABAY_CACHE_DIR / f"pexels_videos_{cache_key}.json"
+
+    if cache_file.is_file():
+        try:
+            if time.time() - cache_file.stat().st_mtime < PIXABAY_CACHE_TTL:
+                payload = json.loads(cache_file.read_text(encoding="utf-8"))
+            else:
+                payload = None
+        except (OSError, json.JSONDecodeError):
+            payload = None
+    else:
+        payload = None
+
+    if payload is None:
+        url = (
+            "https://api.pexels.com/v1/videos/search?"
+            + urllib.parse.urlencode(params)
+        )
+        request = urllib.request.Request(
+            url,
+            headers={
+                "Authorization": api_key,
+                "Accept": "application/json",
+                "User-Agent": "AutoVideoAI/4.0",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=35) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            cache_file.write_text(
+                json.dumps(payload, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except urllib.error.HTTPError as error:
+            raise RuntimeError(
+                f"Pexels a répondu avec le code HTTP {error.code}."
+            ) from None
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+            raise RuntimeError("Connexion Pexels impossible.") from None
+
+    normalized = []
+
+    for video in payload.get("videos", []):
+        if not isinstance(video, dict):
+            continue
+
+        files = video.get("video_files", [])
+        if not isinstance(files, list):
+            continue
+
+        mp4_files = [
+            item for item in files
+            if isinstance(item, dict)
+            and str(item.get("link", "")).startswith("https://")
+            and item.get("file_type") == "video/mp4"
+        ]
+
+        if not mp4_files:
+            continue
+
+        # HD en priorité, puis meilleure résolution disponible.
+        mp4_files.sort(
+            key=lambda item: (
+                item.get("quality") == "hd",
+                int(item.get("width") or 0) * int(item.get("height") or 0),
+            ),
+            reverse=True,
+        )
+        selected = mp4_files[0]
+        user = video.get("user") or {}
+
+        normalized.append({
+            "id": video.get("id"),
+            "url": selected["link"],
+            "thumbnail": video.get("image", ""),
+            "title": f"Vidéo Pexels {video.get('id', '')}",
+            "creator": user.get("name", "Contributeur Pexels"),
+            "source": "Pexels",
+            "license": "Pexels License",
+            "license_url": "https://www.pexels.com/license/",
+            "foreign_landing_url": video.get("url", "https://www.pexels.com/"),
+            "width": selected.get("width", video.get("width", 0)),
+            "height": selected.get("height", video.get("height", 0)),
+            "duration": video.get("duration"),
+            "media_type": "video",
+        })
+
+    return normalized
+
+
+def search_internet_archive_videos(query, per_page=8):
+    """Recherche des vidéos Internet Archive avec licence explicitement compatible."""
+    import re
+
+    terms = re.sub(r"[^a-zA-Z0-9 _-]", " ", str(query)).strip()
+    if not terms:
+        return []
+
+    cache_dir = PIXABAY_CACHE_DIR / "internet_archive"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_key = hashlib.sha256(terms.lower().encode("utf-8")).hexdigest()
+    cache_file = cache_dir / f"{cache_key}.json"
+
+    if cache_file.is_file():
+        try:
+            if time.time() - cache_file.stat().st_mtime < PIXABAY_CACHE_TTL:
+                return json.loads(cache_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    params = {
+        "q": f"mediatype:movies AND ({terms})",
+        "fl[]": ["identifier", "title"],
+        "rows": min(max(int(per_page), 1), 8),
+        "page": 1,
+        "output": "json",
+    }
+    url = "https://archive.org/advancedsearch.php?" + urllib.parse.urlencode(
+        params, doseq=True
+    )
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "AutoVideoAI/3.0"}
+    )
+
+    with urllib.request.urlopen(request, timeout=25) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+
+    documents = payload.get("response", {}).get("docs", [])
+    candidates = []
+
+    for document in documents[:8]:
+        identifier = str(document.get("identifier") or "").strip()
+        if not identifier:
+            continue
+
+        metadata_url = (
+            "https://archive.org/metadata/"
+            + urllib.parse.quote(identifier, safe="")
+        )
+        request = urllib.request.Request(
+            metadata_url, headers={"User-Agent": "AutoVideoAI/3.0"}
+        )
+
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                item = json.loads(response.read().decode("utf-8"))
+        except Exception:
+            continue
+
+        metadata = item.get("metadata", {})
+        license_url = str(metadata.get("licenseurl") or "").strip()
+        rights = str(metadata.get("rights") or "").strip()
+        license_lower = license_url.lower()
+        rights_lower = rights.lower()
+
+        if any(term in license_lower for term in ("/by-nc", "/by-nd", "/by-nc-nd", "/by-nc-sa")):
+            continue
+
+        allowed = (
+            "creativecommons.org/licenses/by/" in license_lower
+            or "creativecommons.org/licenses/by-sa/" in license_lower
+            or "creativecommons.org/publicdomain/zero/" in license_lower
+            or "creativecommons.org/publicdomain/mark/" in license_lower
+            or "public domain" in rights_lower
+        )
+        if not allowed:
+            continue
+
+        video_files = []
+        for file_info in item.get("files", []):
+            filename = str(file_info.get("name") or "")
+            extension = Path(filename).suffix.lower()
+            if extension not in {".mp4", ".webm", ".ogv"}:
+                continue
+            if file_info.get("private") == "true":
+                continue
+            try:
+                size = int(file_info.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            if size and size > 500 * 1024 * 1024:
+                continue
+            video_files.append((0 if extension == ".mp4" else 1, size or 10**18, filename))
+
+        if not video_files:
+            continue
+
+        video_files.sort()
+        filename = video_files[0][2]
+        direct_url = (
+            "https://archive.org/download/"
+            + urllib.parse.quote(identifier, safe="")
+            + "/"
+            + urllib.parse.quote(filename, safe="/")
+        )
+
+        candidates.append({
+            "url": direct_url,
+            "media_type": "video",
+            "source": "Internet Archive",
+            "title": html.unescape(str(metadata.get("title") or document.get("title") or filename)),
+            "creator": html.unescape(str(metadata.get("creator") or "Auteur non indiqué")),
+            "license": rights or license_url,
+            "license_url": license_url,
+            "foreign_landing_url": f"https://archive.org/details/{identifier}",
+        })
+
+    cache_file.write_text(
+        json.dumps(candidates, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return candidates
+
+
 def _visual_candidate_score(item, query):
     """Classe les resultats selon la resolution, le cadrage et la pertinence textuelle."""
     width = int(item.get("width") or 0)
@@ -803,6 +1079,116 @@ def _download_image_candidate(item, destination, index, source_name):
     return image_path, credit
 
 
+def _commons_license_allowed(name):
+    """Autorise uniquement les licences Commons compatibles avec un usage commercial."""
+    value = str(name or "").upper()
+    tokens = value.replace("-", " ").replace("_", " ").split()
+
+    if not tokens:
+        return False
+
+    if "NC" in tokens or "ND" in tokens:
+        return False
+
+    if "PUBLIC DOMAIN" in value:
+        return True
+
+    if "CC0" in tokens:
+        return True
+
+    return len(tokens) >= 2 and tokens[0] == "CC" and tokens[1] == "BY"
+
+
+def _commons_video_candidates(query, limit=18):
+    """Recherche des vidéos Commons avec leurs métadonnées de licence."""
+    results = search_commons_files(query, limit=limit)
+    page_ids = [
+        str(item["pageid"])
+        for item in results
+        if item.get("pageid")
+    ]
+
+    if not page_ids:
+        return []
+
+    params = {
+        "action": "query",
+        "pageids": "|".join(page_ids[:50]),
+        "prop": "imageinfo",
+        "iiprop": "url|extmetadata|size",
+        "format": "json",
+        "formatversion": 2,
+    }
+
+    url = "https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode(params)
+
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "AutoVideoAI/3.0 (local educational video project)"
+        },
+    )
+
+    with urllib.request.urlopen(request, timeout=35) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+
+    pages = payload.get("query", {}).get("pages", [])
+
+    if isinstance(pages, dict):
+        pages = list(pages.values())
+
+    candidates = []
+
+    for page in pages:
+        info = (page.get("imageinfo") or [{}])[0]
+        media_url = info.get("url")
+
+        if not media_url:
+            continue
+
+        extension = Path(
+            urllib.parse.urlparse(media_url).path
+        ).suffix.lower()
+
+        if extension not in {".webm", ".ogv", ".mp4"}:
+            continue
+
+        metadata = info.get("extmetadata", {})
+
+        license_name = html.unescape(
+            metadata.get("LicenseShortName", {}).get("value", "")
+        )
+
+        if not _commons_license_allowed(license_name):
+            continue
+
+        title = page.get("title", "Vidéo Commons")
+
+        candidates.append({
+            "url": media_url,
+            "media_type": "video",
+            "source": "Wikimedia Commons",
+            "title": title,
+            "creator": html.unescape(
+                metadata.get("Artist", {}).get(
+                    "value", "Auteur non indiqué"
+                )
+            ),
+            "license": license_name,
+            "license_url": html.unescape(
+                metadata.get("LicenseUrl", {}).get("value", "")
+            ),
+            "foreign_landing_url": (
+                "https://commons.wikimedia.org/wiki/"
+                + urllib.parse.quote(title.replace(" ", "_"))
+            ),
+            "width": info.get("width", 0),
+            "height": info.get("height", 0),
+        })
+
+    return candidates
+
+
 def _commons_fallback_candidates(query, limit=18):
     """Retourne des candidats Commons avec leurs metadonnees de licence."""
     results = search_commons_files(query, limit=limit)
@@ -840,13 +1226,24 @@ def _commons_fallback_candidates(query, limit=18):
         if extension not in {".jpg", ".jpeg", ".png", ".webp"}:
             continue
         metadata = info.get("extmetadata", {})
+        license_name = html.unescape(
+            metadata.get("LicenseShortName", {}).get("value", "")
+        )
+
+        if not _commons_license_allowed(license_name):
+            continue
+
+        title = page.get("title", "Image Commons")
+
         candidates.append({
             "url": url,
-            "title": page.get("title", "Image Commons"),
+            "media_type": "image",
+            "source": "Wikimedia Commons",
+            "title": title,
             "creator": html.unescape(metadata.get("Artist", {}).get("value", "Auteur non indique")),
-            "license": html.unescape(metadata.get("LicenseShortName", {}).get("value", "Licence non precisee")),
+            "license": license_name,
             "license_url": html.unescape(metadata.get("LicenseUrl", {}).get("value", "")),
-            "foreign_landing_url": "https://commons.wikimedia.org/wiki/" + urllib.parse.quote(page.get("title", "").replace(" ", "_")),
+            "foreign_landing_url": "https://commons.wikimedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_")),
             "width": info.get("width", 0),
             "height": info.get("height", 0),
         })
@@ -1543,12 +1940,52 @@ def generate_video(
 # PROGRAMME PRINCIPAL
 # ==========================================
 
+def parse_duration(value):
+    """Convertit une durée en secondes."""
+    import re
+
+    value = value.strip().lower()
+
+    match = re.fullmatch(r"(\d+)\s*:\s*(\d{1,2})", value)
+    if match:
+        minutes, seconds = map(int, match.groups())
+        if seconds >= 60:
+            raise ValueError("Format invalide. Exemple : 5:00")
+        return minutes * 60 + seconds
+
+    match = re.fullmatch(r"(\d+)\s*(min|mins|minute|minutes)", value)
+    if match:
+        return int(match.group(1)) * 60
+
+    match = re.fullmatch(r"(\d+)\s*(sec|secs|seconde|secondes|s)?", value)
+    if match:
+        return int(match.group(1))
+
+    raise ValueError("Durée invalide. Exemples : 300, 300 sec, 5 min ou 5:00")
+
+
 async def main():
     print("========================================")
     print("             AutoVideoAI")
     print("========================================")
 
-    topic = input("\nQuel sujet veux-tu traiter ? ").strip()
+    print("\nDécris ton sujet ou colle ton brief.")
+    print("Les lignes vides sont conservées.")
+    print("Quand tu as terminé, écris FIN sur une ligne seule.")
+
+    topic_lines = []
+    while True:
+        try:
+            line = input()
+        except EOFError:
+            break
+
+        if line.strip().upper() == "FIN":
+            break
+
+        topic_lines.append(line)
+
+    topic = "\n".join(topic_lines).strip()
     if not topic:
         print("Erreur : le sujet est obligatoire.")
         return
@@ -1558,9 +1995,14 @@ async def main():
     print(f"\nStyle selectionne : {STYLE_CONFIG[style]['label']}")
 
     try:
-        duration = int(input("Duree souhaitee en secondes (ex: 45) : "))
-        if duration < 10 or duration > 180:
-            print("Choisis une duree entre 10 et 180 secondes.")
+        duration_text = input(
+            "Duree souhaitee (ex: 45 sec, 5 min ou 5:00) : "
+        ).strip().lower()
+
+        duration = parse_duration(duration_text)
+
+        if duration < 10 or duration > 1800:
+            print("Choisis une duree entre 10 secondes et 30 minutes.")
             return
 
         # 1. Script
@@ -1598,29 +2040,141 @@ async def main():
         print("\n[4/7] Recherche et selection des medias...")
         load_local_env()
 
+        def _merge_search_results(groups):
+            """Fusionne les résultats sans perdre les URL des vidéos Pixabay."""
+            merged = []
+            seen = set()
+
+            for group in groups:
+                for item in group:
+                    if not isinstance(item, dict):
+                        continue
+
+                    url = item.get("url") or item.get("largeImageURL")
+
+                    if not url and isinstance(item.get("videos"), dict):
+                        variants = item["videos"]
+
+                        for quality in ("large", "medium", "small", "tiny"):
+                            variant = variants.get(quality)
+
+                            if isinstance(variant, dict) and variant.get("url"):
+                                url = variant["url"]
+                                break
+
+                    if not url or url in seen:
+                        continue
+
+                    seen.add(url)
+                    merged.append(item)
+
+            return merged
+
         def image_searcher(query):
-            results = []
+            groups = []
+
             if os.environ.get("PIXABAY_API_KEY", "").strip():
                 try:
                     results = search_pixabay_images(query, per_page=20)
+
+                    for item in results:
+                        item.setdefault("source", "Pixabay")
+
+                    groups.append(results)
+
                 except Exception as error:
-                    print(f"Pixabay images indisponible : {type(error).__name__}")
-            if results:
-                return results
+                    print(
+                        f"Pixabay images indisponible : "
+                        f"{type(error).__name__}"
+                    )
+
             try:
-                return search_openverse_images(query, page_size=20)
+                results = search_openverse_images(query, page_size=20)
+
+                for item in results:
+                    item.setdefault("source", "Openverse")
+
+                groups.append(results)
+
             except Exception as error:
-                print(f"Openverse indisponible : {type(error).__name__}")
-                return []
+                print(
+                    f"Openverse indisponible : "
+                    f"{type(error).__name__}"
+                )
+
+            try:
+                groups.append(
+                    _commons_fallback_candidates(query, limit=20)
+                )
+
+            except Exception as error:
+                print(
+                    f"Commons images indisponible : "
+                    f"{type(error).__name__}"
+                )
+
+            return _merge_search_results(groups)
 
         def video_searcher(query):
-            if not os.environ.get("PIXABAY_API_KEY", "").strip():
-                return []
+            groups = []
+
+            if os.environ.get("PIXABAY_API_KEY", "").strip():
+                try:
+                    results = search_pixabay_videos(query, per_page=20)
+
+                    for item in results:
+                        item.setdefault("source", "Pixabay")
+                        item.setdefault(
+                            "license", "Pixabay Content License"
+                        )
+                        item.setdefault(
+                            "license_url",
+                            "https://pixabay.com/service/license-summary/",
+                        )
+                        item.setdefault(
+                            "foreign_landing_url",
+                            item.get("pageURL", ""),
+                        )
+                        item.setdefault("creator", item.get("user", ""))
+
+                    groups.append(results)
+
+                except Exception as error:
+                    print(
+                        f"Pixabay videos indisponible : "
+                        f"{type(error).__name__}"
+                    )
+
+            if os.environ.get("PEXELS_API_KEY", "").strip():
+                try:
+                    results = search_pexels_videos(query, per_page=20)
+                    groups.append(results)
+                except Exception as error:
+                    print(
+                        f"Pexels videos indisponible : "
+                        f"{type(error).__name__}"
+                    )
+
             try:
-                return search_pixabay_videos(query, per_page=20)
+                groups.append(search_internet_archive_videos(query, per_page=8))
             except Exception as error:
-                print(f"Pixabay videos indisponible : {type(error).__name__}")
-                return []
+                print(
+                    f"Internet Archive videos indisponible : "
+                    f"{type(error).__name__}"
+                )
+
+            try:
+                groups.append(
+                    _commons_video_candidates(query, limit=20)
+                )
+
+            except Exception as error:
+                print(
+                    f"Commons videos indisponible : "
+                    f"{type(error).__name__}"
+                )
+
+            return _merge_search_results(groups)
 
         scenes = match_scenes(
             scenes,

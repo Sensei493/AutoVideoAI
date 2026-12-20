@@ -736,6 +736,21 @@ VERSION PRÉCÉDENTE :
     if not best_candidate:
         raise RuntimeError("Impossible de générer la narration.")
 
+    length_only = (
+        bool(previous_issues)
+        and all(
+            issue.startswith(("Texte trop long :", "Texte trop court :"))
+            for issue in previous_issues
+        )
+    )
+
+    if length_only:
+        print(
+            "[QUALITÉ] Brouillon transmis au correcteur final "
+            "pour ajustement de longueur."
+        )
+        return best_candidate
+
     details = "\n".join(
         f"- {issue}" for issue in previous_issues
     )

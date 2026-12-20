@@ -14,7 +14,7 @@ MAX_VIDEO_SIZE = 80 * 1024 * 1024
 
 USER_AGENT = "AutoVideoAI/3.0 (local video creator)"
 
-VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
+VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v", ".ogv"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 
 
@@ -37,6 +37,9 @@ def _detect_extension(data: bytes, media_type: str, url: str, content_type: str)
 
     if data[:4] == b"\x1aE\xdf\xa3":
         return ".webm"
+
+    if data[:4] == b"OggS" and media_type == "video":
+        return ".ogv"
 
     # MP4 et MOV utilisent une boîte ftyp dans leur en-tête.
     if len(data) >= 12 and data[4:8] == b"ftyp":
@@ -201,6 +204,10 @@ def download_matched_scenes(scenes: list[dict], output_dir: str | Path = "output
             "title": chosen_candidate.get("title"),
             "score": chosen_candidate.get("score"),
             "url": chosen_candidate.get("url"),
+            "creator": chosen_candidate.get("creator"),
+            "license": chosen_candidate.get("license"),
+            "license_url": chosen_candidate.get("license_url"),
+            "source_page": chosen_candidate.get("foreign_landing_url"),
         })
 
         credits.append(
@@ -209,7 +216,9 @@ def download_matched_scenes(scenes: list[dict], output_dir: str | Path = "output
             f"Auteur : {chosen_candidate.get('creator') or 'Non indiqué'}\n"
             f"Source : {chosen_candidate.get('source') or 'Non indiquée'}\n"
             f"Licence : {chosen_candidate.get('license') or 'À vérifier'}\n"
-            f"URL : {chosen_candidate.get('url') or ''}\n"
+            f"Lien licence : {chosen_candidate.get('license_url') or 'Non indiqué'}\n"
+            f"Page source : {chosen_candidate.get('foreign_landing_url') or 'Non indiquée'}\n"
+            f"URL média : {chosen_candidate.get('url') or ''}\n"
             f"Fichier : {downloaded}\n"
             "----------------------------------------"
         )

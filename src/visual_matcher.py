@@ -513,6 +513,10 @@ def prepare_candidate(
         "license": str(
             candidate.get("license", candidate.get("license_name", ""))
         ),
+        "license_url": str(candidate.get("license_url", "")),
+        "foreign_landing_url": str(
+            candidate.get("foreign_landing_url", candidate.get("pageURL", ""))
+        ),
         "width": width,
         "height": height,
         "duration": candidate.get("duration"),
