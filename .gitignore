@@ -3,3 +3,31 @@ __pycache__/
 *.pyc
 .env
 output/
+
+# Environnements Python
+.venv*/
+venv/
+
+# Modèles IA volumineux
+*.safetensors
+*.ckpt
+*.pth
+*.onnx
+*.bin
+
+# Fichiers générés
+output/
+__pycache__/
+*.pyc
+.env
+
+# Sauvegardes locales
+*.bak
+*.bak_*
+*.before_*
+.gitignore.backup
+backup_*/
+
+# Installation locale ComfyUI et outils binaires
+ComfyUI/
+tools/

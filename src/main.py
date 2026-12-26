@@ -1,4 +1,5 @@
-from script_generator import generate_script as generate_script_ai
+from script_generator import generate_script as generate_script_ai, generate_story
+from config import OLLAMA_URL, OLLAMA_MODEL
 import asyncio
 import json
 import re
@@ -15,9 +16,13 @@ from pathlib import Path
 import edge_tts
 
 from content_analyzer import analyze_content
-from scene_planner import plan_scenes
+from scene_planner import plan_scenes, plan_story_scenes
 from visual_matcher import match_scenes
 from media_downloader import download_matched_scenes
+from comfyui_client import (
+    is_available as comfyui_is_available,
+    generate_scene_image,
+)
 from audio_director import build_audio_plan
 from video_editor import render_video as render_scene_video
 
@@ -34,8 +39,6 @@ VISUAL_DIR.mkdir(exist_ok=True)
 
 VOICE = "fr-FR-DeniseNeural"
 
-OLLAMA_URL = "http://localhost:11434/api/generate"
-MODEL = "qwen2.5:3b"
 
 VIDEO_WIDTH = 1080
 VIDEO_HEIGHT = 1920
@@ -129,7 +132,7 @@ def generate_script(topic, duration, style):
             duration=duration,
             style=style,
             ollama_url=OLLAMA_URL,
-            model=MODEL,
+            model=OLLAMA_MODEL,
         )
 
 
@@ -139,175 +142,6 @@ def generate_script(topic, duration, style):
         print(f"\nErreur pendant la generation du script : {error}")
         raise
 
-    def clean_script(raw_text):
-        text = raw_text.strip()
-        text = re.sub(
-            r"^(voici|voilà|bien sûr|proposition|texte proposé).*?:",
-            "", text, flags=re.IGNORECASE | re.DOTALL
-        ).strip()
-        text = text.strip('"\'«» \n')
-        text = re.sub(r"#\w+", "", text)
-        return re.sub(r"\s+", " ", text).strip()
-
-    def count_words(text):
-        return len(re.findall(r"\b[\wÀ-ÿ’'-]+\b", text))
-
-    for attempt in range(1, attempts + 1):
-
-        print(f"\nTentative {attempt}/{attempts}...")
-
-        prompt = f"""
-Tu es un scénariste professionnel spécialisé dans les vidéos courtes.
-
-SUJET : {topic}
-DUREE VISEE : {duration} secondes.
-
-LONGUEUR OBLIGATOIRE :
-- Vise exactement {target_words} mots.
-- Le texte doit contenir entre {min_words} et {max_words} mots.
-- Compte les mots avant de répondre.
-- Ne donne ni explication ni décompte.
-
-STYLE DE NARRATION : {style_info['description']}.
-
-STRUCTURE OBLIGATOIRE :
-1. ACCROCHE (premiere phrase, des les 2 premieres secondes) : commence par une affirmation surprenante, une question qui pique la curiosite, un enjeu ou un paradoxe. Pas de presentation du sujet.
-2. CONTEXTE : donne juste les informations indispensables.
-3. MONTEE : chaque phrase apporte une nouvelle information, un contraste ou une tension. Evite les repetitions et les phrases de remplissage.
-4. PAYOFF : termine par une revelation, une idee memorable ou une question precise qui donne envie de reagir.
-
-STYLE DE LANGAGE : français naturel, oral, humain et facile a prononcer. Adapte la longueur des phrases au style choisi. Le texte doit donner envie d'ecouter la phrase suivante.
-
-REGLES :
-- La premiere phrase doit fonctionner seule comme une accroche forte.
-- Ne commence jamais par « Aujourd'hui », « Dans cette video », « Saviez-vous » ou une presentation scolaire.
-- N'invente aucun fait, chiffre, dialogue ou evenement. Si le sujet est fictif, reste coherent avec l'univers.
-- Ecris uniquement le texte a prononcer.
-- Aucun titre, aucune liste, aucune indication technique.
-- Pas de hashtags, pas de guillemets autour du texte.
-- Ne commence pas par « Voici », « Bien sur » ou « Je te propose ».
-- Ne mentionne pas TikTok, YouTube ou Instagram.
-- Respecte strictement la longueur demandee.
-
-{feedback}
-"""
-
-        payload = {
-            "model": MODEL,
-            "prompt": prompt,
-            "stream": False,
-            "options": {
-                "temperature": 0.35,
-                "top_p": 0.9,
-                "repeat_penalty": 1.1
-            }
-        }
-
-        request = urllib.request.Request(
-            OLLAMA_URL,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST"
-        )
-
-        try:
-            with urllib.request.urlopen(request, timeout=240) as response:
-                result = json.loads(response.read().decode("utf-8"))
-
-            script = clean_script(result.get("response", ""))
-            if not script:
-                print("Qwen a retourne un texte vide.")
-                continue
-
-            word_count = count_words(script)
-            print(f"Nombre de mots : {word_count}")
-            print(f"Nombre de mots cible : {target_words}")
-            print(f"Plage autorisee : {min_words}-{max_words}")
-
-            if best_count is None or abs(word_count - target_words) < abs(best_count - target_words):
-                best_script = script
-                best_count = word_count
-
-            if min_words <= word_count <= max_words:
-                print("Longueur du script validee.")
-                return script
-
-            if word_count > max_words:
-                feedback = (
-                    f"Ta réponse précédente contenait {word_count} mots. "
-                    f"Réécris-la plus courte : vise {target_words} mots, "
-                    f"maximum {max_words}. Garde l'accroche et la conclusion."
-                )
-            else:
-                feedback = (
-                    f"Ta réponse précédente ne contenait que {word_count} mots. "
-                    f"Développe le contexte et la montée en tension avec des informations utiles. "
-                    f"Vise {target_words} mots, minimum {min_words}."
-                )
-
-        except urllib.error.URLError as error:
-            raise RuntimeError(
-                f"Impossible de contacter Ollama : {error}"
-            ) from error
-
-    if best_script is None:
-        raise RuntimeError("Qwen n'a produit aucun script exploitable après plusieurs tentatives.")
-
-    # Derniere tentative ciblee : demander a Qwen de corriger la meilleure version,
-    # plutot que de recommencer une generation complete.
-    print("\nQwen n'a pas respecte la longueur. Tentative de correction du meilleur script...")
-    repair_prompt = f"""
-Ameliore le texte ci-dessous pour une narration video courte.
-Le texte contient actuellement {best_count} mots. Il doit contenir entre
-{min_words} et {max_words} mots, avec une cible de {target_words} mots.
-
-Conserve son sujet, son idee principale, son accroche et son ton {style_info['description']}.
-S'il est trop court, developpe les idees utiles avec des details coherents.
-S'il est trop long, supprime les repetitions.
-N'invente aucun fait ni evenement. Ecris uniquement le texte final, sans titre ni commentaire.
-
-TEXTE A CORRIGER :
-{best_script}
-"""
-    repair_payload = {
-        "model": MODEL,
-        "prompt": repair_prompt,
-        "stream": False,
-        "options": {"temperature": 0.2, "top_p": 0.85, "repeat_penalty": 1.1}
-    }
-    repair_request = urllib.request.Request(
-        OLLAMA_URL,
-        data=json.dumps(repair_payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST"
-    )
-
-    try:
-        with urllib.request.urlopen(repair_request, timeout=240) as response:
-            repaired_result = json.loads(response.read().decode("utf-8"))
-        repaired_script = clean_script(repaired_result.get("response", ""))
-        repaired_count = count_words(repaired_script) if repaired_script else 0
-        print(f"Script corrige : {repaired_count} mots.")
-
-        if repaired_script and (
-            best_count is None or abs(repaired_count - target_words) < abs(best_count - target_words)
-        ):
-            best_script = repaired_script
-            best_count = repaired_count
-
-        if repaired_script and min_words <= repaired_count <= max_words:
-            print("Longueur validee apres correction.")
-            return repaired_script
-    except Exception as repair_error:
-        print(f"Correction automatique impossible : {repair_error}")
-
-    # Ne bloque plus tout le projet pour quelques mots d'ecart : on utilise
-    # la meilleure version disponible et on avertit sur la duree vocale probable.
-    print(
-        f"Attention : Qwen n'a pas atteint la plage de {min_words}-{max_words} mots. "
-        f"La meilleure version ({best_count} mots) sera tout de meme utilisee."
-    )
-    return best_script
 
 
 # ==========================================
@@ -376,10 +210,146 @@ async def generate_voice(script):
     return audio_path, word_timings
 
 
-# ==========================================
-# DUREE AUDIO
-# ==========================================
 
+async def generate_story_voice(story, scenes):
+    """Génère les voix et conserve la synchronisation avec les scènes."""
+    import json
+    import asyncio
+    from pathlib import Path
+
+    profiles = {
+        profile.get("name"): profile
+        for profile in story.get("character_profiles", [])
+    }
+
+    dialogue_entries = []
+
+    for index, scene in enumerate(scenes, 1):
+        scene_id = str(scene.get("scene_id", index))
+        scene_duration = float(scene.get("duration_seconds", 0) or 0)
+        dialogue = scene.get("dialogue") or []
+        scene_lines = []
+
+        for item in dialogue:
+            if not isinstance(item, dict):
+                continue
+
+            character = str(item.get("character", "Narrateur"))
+            line = str(item.get("line", "")).strip()
+
+            if not line:
+                continue
+
+            profile = profiles.get(character, {})
+            voice_config = profile.get("voice", "ff_siwis")
+
+            if isinstance(voice_config, dict):
+                voice = voice_config.get("voice", "ff_siwis")
+                speed = float(voice_config.get("speed", 0.95))
+            else:
+                voice = str(voice_config or "ff_siwis")
+                speed = 0.95
+
+            dialogue_entries.append({
+                "scene_id": scene_id,
+                "scene_duration_seconds": scene_duration,
+                "character": character,
+                "line": line,
+                "voice": voice,
+                "speed": speed,
+                "pause_after": 0.25,
+            })
+            scene_lines.append(line)
+
+        scene["narration"] = " ".join(scene_lines)
+
+        if not dialogue:
+            dialogue_entries.append({
+                "scene_id": scene_id,
+                "scene_duration_seconds": scene_duration,
+                "character": "",
+                "line": "",
+                "voice": "ff_siwis",
+                "speed": 0.95,
+                "pause_after": 0,
+                "is_silence": True,
+            })
+
+    # Si toute l'histoire est sans dialogue, utiliser le résumé comme narration.
+    if not any(entry.get("line") for entry in dialogue_entries):
+        summary = str(story.get("story_summary", "")).strip()
+        if summary:
+            first_scene = scenes[0] if scenes else {}
+            first_id = str(first_scene.get("scene_id", 1))
+            first_duration = float(first_scene.get("duration_seconds", 0) or 0)
+
+            dialogue_entries = [{
+                "scene_id": first_id,
+                "scene_duration_seconds": first_duration,
+                "character": "Narrateur",
+                "line": summary,
+                "voice": "ff_siwis",
+                "speed": 0.95,
+                "pause_after": 0,
+            }]
+            if first_scene:
+                first_scene["narration"] = summary
+
+    output_dir = Path("output")
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    dialogue_file = output_dir / "dialogue_for_kokoro.json"
+    audio_file = output_dir / "voice.wav"
+
+    dialogue_file.write_text(
+        json.dumps(dialogue_entries, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    worker = Path(".venv-kokoro312/bin/python")
+    worker_script = Path("src/kokoro_worker.py")
+
+    process = await asyncio.create_subprocess_exec(
+        str(worker),
+        str(worker_script),
+        "--dialogue-file",
+        str(dialogue_file),
+        "--output",
+        str(audio_file),
+    )
+
+    return_code = await process.wait()
+    if return_code != 0:
+        raise RuntimeError(
+            f"Le moteur Kokoro a échoué avec le code {return_code}."
+        )
+
+    timings_file = output_dir / "voice_timings.json"
+    if not timings_file.exists():
+        timings_file = output_dir / "voice_timings.json"
+
+    word_timings = json.loads(timings_file.read_text(encoding="utf-8"))
+
+    # Transmettre les vrais intervalles audio de Kokoro au montage vidéo.
+    scene_timings_file = output_dir / "voice_scene_timings.json"
+    if scene_timings_file.exists():
+        scene_timings = json.loads(
+            scene_timings_file.read_text(encoding="utf-8")
+        )
+        timing_by_id = {
+            str(item["scene_id"]): item
+            for item in scene_timings
+        }
+
+        for index, scene in enumerate(scenes, 1):
+            scene_id = str(scene.get("scene_id", index))
+            timing = timing_by_id.get(scene_id)
+
+            if timing:
+                scene["scene_start"] = float(timing["start"])
+                scene["scene_end"] = float(timing["end"])
+
+    return str(audio_file), word_timings
 
 def get_audio_duration(audio_path):
 
@@ -551,7 +521,7 @@ Contraintes strictes :
 
     try:
         payload = {
-            "model": MODEL,
+            "model": OLLAMA_MODEL,
             "prompt": prompt,
             "stream": False,
             "format": "json",
@@ -1652,87 +1622,126 @@ def format_ass_time(seconds):
 
 
 def generate_subtitles(word_timings, duration, style):
+    """Génère les sous-titres ASS sans mélanger scènes et personnages."""
+    import re
 
     style_info = STYLE_CONFIG[style]
-    print(f"\n[4/5] Generation des sous-titres animes - {style_info['label']}...")
+    font_size = style_info["font_size"]
+    subtitle_color = style_info["subtitle_color"]
+    highlight_color = style_info["highlight_color"]
+    group_size = max(1, int(style_info["group_size"]))
 
-    subtitle_path = OUTPUT / "subtitles.ass"
+    output_path = OUTPUT / "subtitles.ass"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    valid_words = [
-        word for word in word_timings
-        if word.get("text") and word.get("duration", 0) > 0
-    ]
+    def ass_escape(value):
+        value = str(value)
+        value = value.replace("\\", r"\\")
+        value = value.replace("{", r"\{").replace("}", r"\}")
+        return value.replace("\n", " ")
 
-    if not valid_words:
-        raise ValueError("Aucun horaire de mot disponible pour les sous-titres.")
-
-    header = (
-        "[Script Info]\n"
-        "Title: AutoVideoAI Animated Subtitles\n"
-        "ScriptType: v4.00+\n"
-        "WrapStyle: 2\n"
-        "ScaledBorderAndShadow: yes\n"
-        "PlayResX: 1080\n"
-        "PlayResY: 1920\n\n"
-        "[V4+ Styles]\n"
-        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Default,DejaVu Sans,{style_info['font_size']},{style_info['subtitle_color']},{style_info['highlight_color']},&H00101010,&H64000000,1,0,0,0,100,100,0,0,1,4,1,2,70,70,260,1\n\n"
-        "[Events]\n"
-        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-    )
-
-    lines = []
-    group_size = style_info["group_size"]
-
-    for index in range(0, len(valid_words), group_size):
-
-        group = valid_words[index:index + group_size]
-        start = max(0.0, group[0]["start"])
-
-        last_word = group[-1]
-        end = min(
-            duration,
-            last_word["start"] + last_word["duration"]
-        )
-
-        if end <= start:
+    valid_words = []
+    for item in word_timings or []:
+        try:
+            word_start = float(item.get("start", 0))
+            word_duration = float(item.get("duration", 0))
+        except (TypeError, ValueError):
             continue
 
-        karaoke_text = ""
+        word = str(item.get("text", "")).strip()
+        if not word or word_duration <= 0:
+            continue
 
-        for word_index, word in enumerate(group):
+        valid_words.append({
+            **item,
+            "text": word,
+            "start": max(0.0, word_start),
+            "duration": word_duration,
+            "scene_id": str(item.get("scene_id", "")),
+            "character": str(item.get("character", "Narrateur")),
+        })
 
-            if word_index + 1 < len(group):
-                next_start = group[word_index + 1]["start"]
-                word_duration = next_start - word["start"]
-            else:
-                word_duration = word["duration"]
+    valid_words.sort(key=lambda item: item["start"])
 
-            centiseconds = max(1, round(word_duration * 100))
-            safe_text = str(word["text"]).replace("{", "").replace("}", "")
-            karaoke_text += f"{{\\kf{centiseconds}}}{safe_text} "
+    header = f"""[Script Info]
+Title: AutoVideoAI Subtitles
+ScriptType: v4.00+
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+PlayResX: 1080
+PlayResY: 1920
 
-        lines.append(
-            "Dialogue: 0,"
-            f"{format_ass_time(start)},"
-            f"{format_ass_time(end)},"
-            "Default,,0,0,0,,"
-            f"{karaoke_text.strip()}"
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,DejaVu Sans,{font_size},{subtitle_color},{highlight_color},&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,70,70,260,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+    dialogue_lines = []
+
+    # Un groupe ne peut contenir que des mots de la même scène
+    # et du même personnage.
+    groups = []
+    current_group = []
+
+    for word in valid_words:
+        if current_group:
+            previous = current_group[-1]
+            same_scene = word["scene_id"] == previous["scene_id"]
+            same_character = word["character"] == previous["character"]
+
+            if not same_scene or not same_character or len(current_group) >= group_size:
+                groups.append(current_group)
+                current_group = []
+
+        current_group.append(word)
+
+    if current_group:
+        groups.append(current_group)
+
+    for group in groups:
+        first = group[0]
+        last = group[-1]
+
+        start_time = first["start"]
+        end_time = last["start"] + last["duration"]
+        end_time = min(float(duration), end_time)
+
+        if end_time <= start_time:
+            continue
+
+        animated_text = []
+        for word in group:
+            centiseconds = max(1, round(word["duration"] * 100))
+            animated_text.append(
+                r"{\kf" + str(centiseconds) + "}" + ass_escape(word["text"])
+            )
+
+        character = re.sub(
+            r"[^A-Za-z0-9 _-]",
+            "",
+            first["character"]
+        )[:30] or "Narrateur"
+
+        dialogue_lines.append(
+            f"Dialogue: 0,{format_ass_time(start_time)},"
+            f"{format_ass_time(end_time)},Default,{character},"
+            f"0,0,0,,{' '.join(animated_text)}"
         )
 
-    with open(subtitle_path, "w", encoding="utf-8") as file:
-        file.write(header)
-        file.write("\n".join(lines))
+    output_path.write_text(
+        header + "\n".join(dialogue_lines) + "\n",
+        encoding="utf-8",
+    )
 
-    print(f"Sous-titres animes : {subtitle_path}")
+    print(
+        f"[SUBTITLES] {len(dialogue_lines)} groupes générés "
+        f"pour {len(valid_words)} mots."
+    )
 
-    return subtitle_path
-
-
-# ==========================================
-# GENERATION VIDEO AVEC ANIMATIONS + FONDUS
-# ==========================================
-
+    return str(output_path)
 
 def generate_video(
     audio_path,
@@ -2005,31 +2014,71 @@ async def main():
             print("Choisis une duree entre 10 secondes et 30 minutes.")
             return
 
-        # 1. Script
-        print("\n[1/7] Generation du script avec Qwen...")
-        script = generate_script(topic, duration, style)
+        # 1. Génération du scénario structuré
+        print("\\n[1/7] Generation du scenario structure avec Qwen...")
+        story = generate_story(
+            topic=topic,
+            duration=duration,
+            style=style,
+            ollama_url=OLLAMA_URL,
+            model=OLLAMA_MODEL,
+        )
 
-        print("\n========== SCRIPT GENERE ==========\n")
-        print(script)
-        print("\\n===================================\\n")
+        print("\\n========== SCENARIO GENERE ==========\\n")
+        print("Titre :", story.get("title", "Sans titre"))
+        print("Résumé :", story.get("story_summary", ""))
 
-        approval = input("Valider ce script pour generer la video ? (o/n) : ").strip().lower()
+        print("\\nPersonnages :")
+        for profile in story.get("character_profiles", []):
+            if isinstance(profile, dict):
+                print(" -", profile.get("name", "Personnage"))
+
+        print("\\nScènes et dialogues :")
+        for scene in story.get("scenes", []):
+            print(
+                f"\\nScene {scene.get('scene_id', '?')} "
+                f"({scene.get('duration_seconds', '?')}s)"
+            )
+            print("Action :", scene.get("action", ""))
+
+            for line in scene.get("dialogue", []):
+                if isinstance(line, dict):
+                    print(
+                        f"  {line.get('character', 'Personnage')} : "
+                        f"{line.get('line', '')}"
+                    )
+
+        approval = input(
+            "\\nValider ce scenario pour generer la video ? (o/n) : "
+        ).strip().lower()
+
         if approval != "o":
             print("Generation annulee.")
             return
 
         # 2. Analyse du contenu
-        print("\n[2/7] Analyse du contenu...")
-        analysis = analyze_content(topic, script)
+        print("\\n[2/7] Analyse du contenu...")
+        analysis_text = str(story.get("story_summary", ""))
+
+        for scene in story.get("scenes", []):
+            analysis_text += " " + str(scene.get("action", ""))
+
+            for line in scene.get("dialogue", []):
+                if isinstance(line, dict):
+                    analysis_text += " " + str(line.get("line", ""))
+
+        analysis = analyze_content(topic, analysis_text)
         print(json.dumps(analysis, ensure_ascii=False, indent=2))
 
-        # 3. Storyboard
-        print("\n[3/7] Planification des scenes...")
-        scenes = plan_scenes(topic, script, analysis)
+        # 3. Storyboard structuré
+        print("\\n[3/7] Planification des scenes...")
+        scenes = plan_story_scenes(story)
+
         if not scenes:
             raise RuntimeError("Le planificateur n'a retourne aucune scene.")
 
         print(f"{len(scenes)} scene(s) planifiee(s).")
+
         for scene in scenes:
             print(
                 f"  Scene {scene.get('scene_id', '?')} : "
@@ -2176,29 +2225,165 @@ async def main():
 
             return _merge_search_results(groups)
 
-        scenes = match_scenes(
-            scenes,
-            video_searcher=video_searcher,
-            image_searcher=image_searcher,
-            alternatives_per_scene=3,
-        )
+        # 4. Generation visuelle avec ComfyUI (CPU).
+        # La recherche Internet reste disponible comme solution de secours.
+        print("\n[4/7] Generation des images avec ComfyUI...")
 
-        unmatched = [
-            str(scene.get("scene_id", "?"))
-            for scene in scenes
-            if not scene.get("selected_media")
-        ]
-        if unmatched:
-            raise RuntimeError(
-                "Aucun media exploitable trouve pour les scenes : "
-                + ", ".join(unmatched)
-                + ". Essaie une requete plus concrete ou relance la recherche."
+        comfyui_ready = comfyui_is_available()
+        generated_count = 0
+
+        if comfyui_ready:
+            comfyui_dir = OUTPUT / "comfyui_scenes"
+            comfyui_dir.mkdir(parents=True, exist_ok=True)
+
+            for index, scene in enumerate(scenes, start=1):
+                scene_id = scene.get("scene_id", index)
+                prompt = str(
+                    scene.get("visual_prompt")
+                    or scene.get("visual_query")
+                    or scene.get("action")
+                    or ""
+                ).strip()
+
+                if not prompt:
+                    print(
+                        f"[COMFYUI] Scène {scene_id} ignorée : "
+                        "prompt visuel vide."
+                    )
+                    continue
+
+                try:
+                    output_image = comfyui_dir / f"scene_{index:03d}.png"
+
+                    generated_path = generate_scene_image(
+                        prompt=prompt,
+                        output_path=output_image,
+                        width=512,
+                        height=512,
+                        steps=10,
+                        cfg=7.0,
+                        timeout=1800,
+                    )
+
+                    generated_file = Path(generated_path).resolve()
+
+                    if not generated_file.is_file():
+                        raise FileNotFoundError(
+                            f"Image générée introuvable : {generated_file}"
+                        )
+
+                    scene["selected_media"] = {
+                        "path": str(generated_file),
+                        "local_path": str(generated_file),
+                        "media_type": "image",
+                        "source": "ComfyUI",
+                        "title": f"Image générée - scène {scene_id}",
+                    }
+                    scene["media_path"] = str(generated_file)
+                    scene["match_status"] = "generated"
+
+                    generated_count += 1
+                    print(
+                        f"[COMFYUI] Scène {scene_id} prête : "
+                        f"{generated_file.name}"
+                    )
+
+                except Exception as error:
+                    print(
+                        f"[COMFYUI] Échec scène {scene_id} : "
+                        f"{type(error).__name__}: {error}"
+                    )
+                    print(
+                        f"[COMFYUI] La scène {scene_id} passera "
+                        "par la recherche Internet."
+                    )
+
+        else:
+            print(
+                "[COMFYUI] Serveur indisponible. "
+                "Utilisation de la recherche Internet."
             )
 
-        # 5. Telechargement des medias retenus
-        print("\n[5/7] Telechargement des medias selectionnes...")
-        media_paths = download_matched_scenes(scenes)
-        print(f"{len(media_paths)} media(s) telecharge(s).")
+        # 5. Recherche Internet uniquement pour les scènes non générées.
+        fallback_scenes = [
+            scene for scene in scenes
+            if not scene.get("selected_media")
+        ]
+
+        downloaded_paths = []
+
+        if fallback_scenes:
+            print(
+                f"\n[5/7] Recherche de secours pour "
+                f"{len(fallback_scenes)} scène(s)..."
+            )
+
+            matched_fallback = match_scenes(
+                fallback_scenes,
+                video_searcher=video_searcher,
+                image_searcher=image_searcher,
+                alternatives_per_scene=3,
+            )
+
+            if matched_fallback is None:
+                matched_fallback = fallback_scenes
+
+            # Réintégrer les résultats dans le storyboard principal.
+            fallback_by_id = {
+                str(item.get("scene_id")): item
+                for item in matched_fallback
+            }
+
+            for scene in scenes:
+                matched = fallback_by_id.get(str(scene.get("scene_id")))
+                if matched is not None:
+                    scene.update(matched)
+
+            unmatched = [
+                str(scene.get("scene_id", "?"))
+                for scene in fallback_scenes
+                if not scene.get("selected_media")
+            ]
+
+            if unmatched:
+                raise RuntimeError(
+                    "Aucun media exploitable pour les scenes : "
+                    + ", ".join(unmatched)
+                )
+
+            downloaded_paths = download_matched_scenes(
+                fallback_scenes
+            )
+
+            # Récupérer les chemins locaux après téléchargement.
+            for scene in scenes:
+                matched = fallback_by_id.get(str(scene.get("scene_id")))
+                if matched is not None:
+                    scene.update(matched)
+
+        # Vérification finale : chaque scène doit avoir un fichier local.
+        media_paths = []
+
+        for scene in scenes:
+            selected = scene.get("selected_media")
+            media_path = (
+                selected.get("path")
+                if isinstance(selected, dict)
+                else selected
+            )
+
+            if not media_path or not Path(media_path).is_file():
+                raise RuntimeError(
+                    f"Fichier visuel manquant pour la scène "
+                    f"{scene.get('scene_id', '?')}."
+                )
+
+            media_paths.append(Path(media_path))
+
+        print(
+            f"[VISUELS] {generated_count} image(s) ComfyUI, "
+            f"{len(downloaded_paths)} média(s) téléchargé(s)."
+        )
 
         # 6. Direction audio, voix et sous-titres
         print("\n[6/7] Preparation audio...")
@@ -2208,7 +2393,7 @@ async def main():
 
         # La piste vocale est generee pour disposer d'une duree fiable et des timings.
         # Le video_editor peut ensuite la couper selon la direction audio.
-        audio_path, word_timings = await generate_voice(script)
+        audio_path, word_timings = await generate_story_voice(story, scenes)
         actual_duration = get_audio_duration(audio_path)
 
         subtitle_enabled = analysis.get("subtitle_mode", "keep") != "remove"
@@ -2254,9 +2439,23 @@ async def main():
             print(f"Ouvre manuellement : {video_path}")
 
     except ValueError as error:
-        print(f"\nErreur de valeur : {error}")
+        import traceback
+        from pathlib import Path
+        print(f"\nErreur de valeur : {error}", flush=True)
+        traceback.print_exc()
+        Path("output").mkdir(parents=True, exist_ok=True)
+        Path("output/last_run_error.log").write_text(
+            traceback.format_exc(), encoding="utf-8"
+        )
     except Exception as error:
-        print(f"\nUne erreur est survenue : {error}")
+        import traceback
+        from pathlib import Path
+        print(f"\nUne erreur est survenue : {error}", flush=True)
+        traceback.print_exc()
+        Path("output").mkdir(parents=True, exist_ok=True)
+        Path("output/last_run_error.log").write_text(
+            traceback.format_exc(), encoding="utf-8"
+        )
 
 
 if __name__ == "__main__":

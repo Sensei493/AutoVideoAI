@@ -9,9 +9,7 @@ import urllib.request
 import urllib.error
 from typing import Any
 
-
-OLLAMA_URL = "http://localhost:11434/api/generate"
-MODEL = "qwen2.5:3b"
+from config import OLLAMA_URL, OLLAMA_MODEL
 
 
 STOP_WORDS = {
@@ -19,7 +17,6 @@ STOP_WORDS = {
     "dans", "avec", "pour", "une", "des", "les", "qui",
     "est", "sont", "sur", "son", "ses", "leur", "leurs",
     "alors", "mais", "puis", "comme", "tout", "tous",
-    "lion", "gazelle", "savane",
 }
 
 
@@ -62,9 +59,10 @@ def _has_visual_motion(sentence: str) -> bool:
 
 def _request_plan(prompt: str, timeout: int = 150) -> Any:
     payload = {
-        "model": MODEL,
+        "model": OLLAMA_MODEL,
         "prompt": prompt,
         "stream": False,
+        "think": False,
         "format": "json",
         "options": {
             "temperature": 0.15,
@@ -106,120 +104,91 @@ def _infer_visual_query(
     sentence: str,
     subject_context: str | None = None,
 ) -> str:
-    """Construit une requête visuelle anglaise à partir de la narration."""
+    """Construit une requête visuelle de secours sans imposer un univers précis."""
 
     text = _normalize(sentence)
     topic_text = _normalize(topic)
 
-    # Scènes romantiques et objets décrits dans la narration.
-    if "carte postale" in text or "lettres manuscrites" in text:
-        return "handwritten postcard attached sealed envelope"
+    # Les noms propres du sujet sont conservés pour éviter de changer
+    # arbitrairement les personnages d'une scène à l'autre.
+    topic_tokens = [
+        token for token in topic.strip().split()
+        if len(_normalize(token)) > 2
+        and _normalize(token) not in {
+            "dans", "avec", "pour", "entre", "contre", "histoire",
+            "scene", "anime", "video", "court", "courte", "sur",
+            "une", "des", "les", "the", "and", "fight", "combat",
+        }
+    ]
+    topic_subject = " ".join(topic_tokens[:4])
 
-    if "enveloppe" in text and any(word in text for word in (
-        "depose", "pose", "place", "cachetee",
-    )):
-        return "woman placing sealed envelope cherry tree"
+    anime_terms = (
+        "anime", "manga", "naruto", "sasuke", "goku", "vegeta",
+        "luffy", "ichigo", "tanjiro", "zenitsu", "deku", "gojo",
+    )
+    is_anime = any(term in topic_text for term in anime_terms)
 
-    if any(word in text for word in (
-        "silhouette feminine", "femme", "feminine",
-    )) and any(word in text for word in (
-        "bois", "oree", "gravier", "pas", "marche",
-    )):
-        return "woman walking gravel path forest edge"
+    action_map = (
+        (("combat", "combatt", "affront", "bagarre", "duel", "fight"), "fighting"),
+        (("attaque", "attaqu", "frappe", "frapper", "punch"), "attacking"),
+        (("poursuit", "poursuiv", "chasse", "chass", "traque"), "chasing"),
+        (("court", "courir", "courant", "fuit", "fuir", "sprint"), "running"),
+        (("saute", "sauter", "bondit", "bondir", "saut"), "jumping"),
+        (("marche", "marcher", "avance", "avancer"), "walking"),
+        (("parle", "parler", "dialogue", "discute"), "talking"),
+        (("regarde", "observer", "observe", "fixe"), "looking"),
+        (("pleure", "pleurer"), "crying"),
+        (("sourit", "sourire", "rit", "rire"), "smiling"),
+        (("explose", "explosion", "detruit", "detruire"), "explosion"),
+        (("vole", "voler", "plane", "planer"), "flying"),
+        (("derape", "deraper", "glisse", "derapage"), "drifting"),
+        (("conduit", "conduire", "roule", "rouler"), "driving"),
+        (("tombe", "tomber", "chute"), "falling"),
+        (("entre", "entrer", "penetre"), "entering"),
+        (("sort", "sortir", "quitte"), "leaving"),
+        (("traverse", "traverser"), "crossing"),
+        (("grimpe", "grimper", "escalade"), "climbing"),
+        (("se cache", "cache", "cacher"), "hiding"),
+    )
 
-    if any(word in text for word in (
-        "jardin", "branches", "arbres", "fleurs",
-    )) and any(word in topic_text for word in (
-        "saint valentin", "valentin", "cadeau",
-    )):
-        return "romantic garden flowering trees"
+    action = None
+    for terms, english_action in action_map:
+        if any(term in text for term in terms):
+            action = english_action
+            break
 
-    if "camera" in text and any(word in text for word in (
-        "rapproche", "detail", "details",
-    )):
-        return "close up handwritten postcard envelope"
+    if is_anime:
+        base = topic_subject or "anime characters"
+        suffix = action or "dramatic scene"
+        return f"{base} anime {suffix}"[:100]
 
-    if any(word in text for word in (
-        "soleil levant", "lever du soleil", "aube",
-        "aurore", "jour se leve"
-    )):
-        return "African savanna sunrise landscape"
+    # Requêtes génériques pour les scènes courantes. On n'invente pas
+    # d'espèce, de décor ou de personnage absent du sujet.
+    subject_map = (
+        (("voiture", "automobile", "vehicule", "moto"), "car"),
+        (("homme", "garcon", "personnage", "heros"), "man"),
+        (("femme", "fille", "heroine"), "woman"),
+        (("robot", "androide"), "robot"),
+        (("avion", "aeronef"), "airplane"),
+        (("ville", "immeuble", "batiment"), "city"),
+        (("ordinateur", "pc", "laptop"), "computer"),
+        (("chien", "chiot"), "dog"),
+        (("chat", "chaton"), "cat"),
+    )
+    subject = None
+    for terms, english_subject in subject_map:
+        if any(term in text or term in topic_text for term in terms):
+            subject = english_subject
+            break
 
-    if any(word in text for word in (
-        "coucher du soleil", "soleil couchant"
-    )):
-        return "African savanna sunset landscape"
-
-    lion_pos = text.find("lion")
-    gazelle_pos = text.find("gazelle")
-
-    if lion_pos >= 0 and (gazelle_pos < 0 or lion_pos < gazelle_pos):
-        subject = "lion"
-    elif gazelle_pos >= 0:
-        subject = "gazelle"
-    else:
+    if not subject and subject_context:
         subject = subject_context
 
     if not subject:
-        if "lion" in topic_text:
-            subject = "lion"
-        elif "gazelle" in topic_text:
-            subject = "gazelle"
+        subject = topic_subject or "main subject"
 
-    if subject == "gazelle":
-        if any(word in text for word in (
-            "court", "courir", "fuit", "fuir", "echappe",
-            "enfuit", "bondit", "bondir", "sprint",
-            "repart", "accelere", "accelerer",
-            "rapidement", "deplace", "ecarte",
-        )):
-            return "gazelle running African grassland"
-
-        if any(word in text for word in (
-            "retourne", "regarde", "observe", "detecte",
-            "surveille", "alerte"
-        )):
-            return "alert gazelle looking back African savanna"
-
-        if any(word in text for word in ("broute", "mange")):
-            return "gazelle grazing African savanna"
-
-        return "gazelle standing African savanna"
-
-    if subject == "lion":
-        if any(word in text for word in (
-            "saute", "sauter", "bondit", "bondir",
-            "elance", "s elance", "charge"
-        )):
-            return "African lion pouncing tall grass savanna"
-
-        if any(word in text for word in (
-            "poursuite", "poursuit", "poursuivre",
-            "poursuivant", "chasse", "chasser",
-            "pourchasse", "suit", "suivre",
-            "course", "court", "courir", "sprint",
-            "direction", "fonce", "rattrape",
-        )):
-            return "African lion chasing gazelle running savanna"
-
-        if any(word in text for word in (
-            "guette", "observe", "epie", "traque", "rampe"
-        )):
-            return "lion stalking gazelle tall grass"
-
-        if any(word in text for word in (
-            "marche", "avance", "approche"
-        )):
-            return "African lion walking savanna"
-
-        if any(word in text for word in (
-            "dort", "endormi", "repose"
-        )):
-            return "African lion resting under tree"
-
-        return "African lion close up wildlife"
-
-    return "nature wildlife documentary"
+    action = action or "cinematic scene"
+    return f"{subject} {action}"[:100]
 
 def _query_action_family(query: str) -> str | None:
     """Identifie l'action principale d'une requête anglaise."""
@@ -559,3 +528,186 @@ Ne retourne jamais une liste vide si la narration contient des phrases.
 )
 
         return fallback_plan
+
+
+def plan_story_scenes(story: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    Transforme un scénario structuré en storyboard exploitable
+    par les futurs modules de génération visuelle et d'animation.
+
+    Contrairement à plan_scenes(), cette fonction ne découpe
+    pas une narration en phrases.
+    """
+
+    if not isinstance(story, dict):
+        raise TypeError("Le scénario doit être un dictionnaire.")
+
+    source_scenes = story.get("scenes")
+    if not isinstance(source_scenes, list) or not source_scenes:
+        raise ValueError("Le scénario ne contient aucune scène.")
+
+    visual_style = str(story.get("visual_style", "")).strip()
+    profiles = story.get("character_profiles", [])
+
+    if not isinstance(profiles, list):
+        profiles = []
+
+    profile_by_name = {}
+    for profile in profiles:
+        if isinstance(profile, dict):
+            name = str(profile.get("name", "")).strip()
+            if name:
+                profile_by_name[name.casefold()] = profile
+
+    def clean(value: Any, limit: int = 1200) -> str:
+        if value is None:
+            return ""
+        return str(value).strip()[:limit]
+
+    storyboard = []
+
+    for index, scene in enumerate(source_scenes, start=1):
+        if not isinstance(scene, dict):
+            raise ValueError(f"La scène {index} est invalide.")
+
+        action = clean(scene.get("action"))
+        location = clean(scene.get("location"))
+        if not action or not location:
+            raise ValueError(
+                f"La scène {index} doit contenir une action et un lieu."
+            )
+
+        characters = scene.get("characters", [])
+        if not isinstance(characters, list):
+            characters = []
+
+        character_details = []
+        character_names = []
+
+        for character in characters:
+            name = clean(character, 100)
+            if not name:
+                continue
+
+            character_names.append(name)
+            profile = profile_by_name.get(name.casefold(), {})
+
+            details = [
+                f"Name: {name}",
+                f"Appearance: {clean(profile.get('appearance'))}",
+                f"Clothing: {clean(profile.get('clothing'))}",
+                f"Abilities: {clean(profile.get('abilities'))}",
+            ]
+
+            character_details.append(
+                "; ".join(part for part in details if not part.endswith(": "))
+            )
+
+        dialogue = scene.get("dialogue", [])
+        if not isinstance(dialogue, list):
+            dialogue = []
+
+        clean_dialogue = []
+        for line in dialogue:
+            if not isinstance(line, dict):
+                continue
+
+            speaker = clean(line.get("character"), 100)
+            spoken_text = clean(line.get("line"), 500)
+
+            if speaker and spoken_text:
+                clean_dialogue.append({
+                    "character": speaker,
+                    "line": spoken_text,
+                    "delivery": clean(line.get("delivery"), 200),
+                })
+
+        camera = clean(scene.get("camera"))
+        continuity = clean(scene.get("continuity"))
+        sound = scene.get("sound", {})
+
+        if not isinstance(sound, dict):
+            sound = {}
+
+        effects = sound.get("effects", [])
+        if not isinstance(effects, list):
+            effects = []
+
+        ambience = clean(sound.get("ambience"), 300)
+        music = clean(sound.get("music"), 300)
+
+        # La requête décrit le sujet et l'action, sans dialogue.
+        visual_subject = ", ".join(character_names)
+        visual_query_parts = [
+            visual_subject,
+            location,
+            action,
+        ]
+        visual_query = " ".join(
+            part for part in visual_query_parts if part
+        )
+        visual_query = re.sub(r"\s+", " ", visual_query).strip()[:300]
+
+        # Prompt visuel détaillé destiné à la génération d'images.
+        prompt_parts = [
+            f"Visual style: {visual_style}" if visual_style else "",
+            f"Location: {location}",
+            f"Characters: {' | '.join(character_details)}"
+            if character_details else "",
+            f"Visible action: {action}",
+            f"Camera: {camera}" if camera else "",
+            f"Continuity requirements: {continuity}" if continuity else "",
+            "Preserve the exact identity, appearance and clothing "
+            "of every recurring character.",
+            "Show only the described visual action. "
+            "Do not turn dialogue into visual instructions.",
+        ]
+
+        visual_prompt = "\n".join(
+            part for part in prompt_parts if part
+        )
+
+        try:
+            duration_seconds = float(scene.get("duration_seconds", 0))
+        except (TypeError, ValueError):
+            duration_seconds = 0
+
+        if duration_seconds <= 0:
+            raise ValueError(
+                f"Durée invalide pour la scène {index}."
+            )
+
+        storyboard.append({
+            "scene_id": index,
+            "duration_seconds": duration_seconds,
+            "location": location,
+            "characters": character_names,
+            "character_details": character_details,
+            "action": action,
+            "dialogue": clean_dialogue,
+            "camera": camera,
+            "sound": {
+                "ambience": ambience,
+                "effects": [
+                    clean(effect, 120)
+                    for effect in effects[:8]
+                    if clean(effect, 120)
+                ],
+                "music": music,
+            },
+            "continuity": continuity,
+            "visual_style": visual_style,
+            "visual_query": visual_query,
+            "visual_prompt": visual_prompt,
+            "visual_goal": (
+                f"Show {action} at {location} "
+                "while preserving character continuity."
+            ),
+            "media_preference": "video",
+        })
+
+    print(
+        f"[STORYBOARD] {len(storyboard)} scènes structurées préparées."
+    )
+
+    return storyboard

@@ -12,9 +12,10 @@ import re
 import urllib.error
 import urllib.request
 
+from config import OLLAMA_URL, OLLAMA_MODEL
 
-DEFAULT_OLLAMA_URL = "http://localhost:11434/api/generate"
-DEFAULT_MODEL = "qwen2.5:3b"
+DEFAULT_OLLAMA_URL = OLLAMA_URL
+DEFAULT_MODEL = OLLAMA_MODEL
 
 
 def count_words(text: str) -> int:
@@ -79,6 +80,7 @@ def _call_ollama(
         "model": model,
         "prompt": prompt,
         "stream": False,
+        "think": False,
         "options": {
             "temperature": 0.68,
             "top_p": 0.9,
@@ -324,14 +326,18 @@ def _repair_final_script(
 
         if current_count < min_words:
             instruction = (
-                "Le texte est trop court. Développe les passages importants "
-                "avec des détails pertinents, des transitions naturelles "
-                "et des informations utiles."
+                f"Le texte contient {current_count} mots. "
+                f"Développe légèrement les actions déjà présentes "
+                f"pour atteindre au moins {min_words} mots, "
+                f"sans ajouter de nouveaux événements."
             )
         else:
             instruction = (
-                "Le texte est trop long. Supprime les répétitions et "
-                "raccourcis les phrases sans supprimer les informations essentielles."
+                f"Le texte contient {current_count} mots. "
+                f"Réduis-le impérativement à environ {target_words} mots "
+                f"sans dépasser {max_words} mots. "
+                f"Supprime les détails secondaires et les répétitions. "
+                f"Conserve les actions indispensables et leur ordre."
             )
 
         prompt = f"""
@@ -344,10 +350,14 @@ Voici une narration à corriger :
 {best_script}
 
 OBJECTIF :
-Réécris toute la narration pour obtenir idéalement {target_words} mots.
+Produis une narration d'environ {target_words} mots.
 
-PLAGE OBLIGATOIRE :
-Entre {min_words} et {max_words} mots.
+LIMITE STRICTE :
+- Minimum : {min_words} mots.
+- Maximum : {max_words} mots.
+- Ne dépasse jamais le maximum.
+- Compte les mots avant de répondre.
+- Retourne uniquement la narration, sans commentaire.
 
 CORRECTION :
 {instruction}
@@ -446,6 +456,13 @@ RÈGLES :
 - Évite les changements arbitraires de personnages et de décor.
 - Conserve le même environnement entre les événements.
 - Conserve les mêmes personnages et leurs caractéristiques.
+- Établis implicitement une fiche de continuité : identité, apparence, vêtements,
+  capacités, objets possédés, blessures, position et état de chaque personnage.
+- Un personnage blessé conserve sa blessure jusqu'à ce qu'une guérison soit montrée.
+- Un personnage mort ou éliminé ne réapparaît jamais sans explication narrative explicite.
+- Un objet ne change pas de propriétaire et un personnage ne change pas de lieu
+  sans transition ou action qui l'explique.
+- Chaque événement doit respecter les conséquences des événements précédents.
 - L'action principale demandée doit être clairement présente.
 - Ne remplace pas une action par une simple observation.
 - Évite les détails abstraits impossibles à illustrer.
@@ -672,7 +689,11 @@ RÈGLES :
 - Utilise un français naturel et grammaticalement correct.
 - Privilégie le présent de narration.
 - Décris clairement l'action principale du sujet.
-- Conserve les personnages et le décor.
+- Conserve exactement les mêmes personnages, leur apparence et leurs capacités.
+- Maintiens la continuité de leurs positions, vêtements, blessures et objets.
+- Respecte les conséquences : ne fais pas réapparaître un personnage mort,
+  éliminé ou absent sans explication.
+- Ne change pas arbitrairement de lieu ou de moment ; ajoute une transition si nécessaire.
 - Utilise des actions concrètes et visibles.
 - Évite les formulations artificielles.
 - Termine par une conséquence logique.
@@ -788,7 +809,16 @@ def generate_script(
     min_words = math.floor(target_words * min_ratio)
     max_words = math.ceil(target_words * 1.15)
 
-    beat_count = max(3, min(6, math.ceil(duration / 8)))
+    # Respecte le nombre de scènes explicitement demandé.
+    scene_match = re.search(
+        r"\b(\d{1,2})\s+(?:sc[eè]nes?|s[eé]quences?)\b",
+        topic.casefold(),
+    )
+
+    if scene_match:
+        beat_count = max(3, min(12, int(scene_match.group(1))))
+    else:
+        beat_count = max(3, min(6, math.ceil(duration / 8)))
 
     style_instruction = _style_instruction(style)
 
@@ -860,7 +890,7 @@ def generate_script(
             style_instruction=style_instruction,
             ollama_url=ollama_url,
             model=model,
-            attempts=2,
+            attempts=4,
         )
 
     script = re.sub(r"\s+", " ", script).strip()
@@ -904,3 +934,319 @@ def generate_script(
         )
 
     return script
+
+
+# ==========================================================
+# NOUVEAU MOTEUR : GENERATION DE SCENARIOS STRUCTURES
+# ==========================================================
+
+def generate_story(
+    topic: str,
+    duration: int,
+    style: str = "cinematic",
+    ollama_url: str = DEFAULT_OLLAMA_URL,
+    model: str = DEFAULT_MODEL,
+) -> dict:
+    """
+    Génère une histoire structurée, indépendante de la narration.
+    Les dialogues, actions, personnages et indications techniques
+    restent séparés pour faciliter l'animation et le montage.
+    """
+
+    topic = (topic or "").strip()
+
+    if not topic:
+        raise ValueError("Le sujet ne peut pas être vide.")
+
+    if duration <= 0:
+        raise ValueError("La durée doit être supérieure à zéro.")
+
+    # Respecte un nombre de scènes explicitement demandé.
+    scene_match = re.search(
+        r"\b(\d{1,2})\s+(?:sc[eè]nes?|s[eé]quences?)\b",
+        topic.casefold(),
+    )
+
+    if scene_match:
+        scene_count = max(2, min(60, int(scene_match.group(1))))
+    else:
+        scene_count = max(3, min(60, math.ceil(duration / 10)))
+
+    style_instruction = _style_instruction(style)
+
+    print(
+        f"\n[STORY ENGINE] Génération de {scene_count} scènes "
+        f"pour {duration} secondes..."
+    )
+
+    prompt = f"""
+Tu es un scénariste, réalisateur et directeur d'animation professionnel.
+
+MISSION :
+Créer un scénario complet et cohérent destiné à être transformé
+en vidéo animée.
+
+SUJET ET CONSIGNES DE L'UTILISATEUR :
+{topic}
+
+DUREE TOTALE :
+{duration} secondes.
+
+NOMBRE EXACT DE SCENES :
+{scene_count}.
+
+STYLE :
+{style_instruction}
+
+REGLES FONDAMENTALES :
+
+1. Raconte une véritable histoire avec un début, une progression,
+   des événements, des conséquences et une conclusion adaptée.
+2. Ne cherche jamais à atteindre un nombre de mots.
+3. Chaque scène doit décrire une action concrète et réalisable.
+4. Les dialogues doivent être séparés des descriptions visuelles.
+5. Ne transforme jamais une description d'action en dialogue.
+6. Chaque personnage conserve son apparence, ses vêtements,
+   ses capacités et ses caractéristiques.
+7. Les blessures, objets, positions et événements importants
+   persistent d'une scène à l'autre jusqu'à un changement expliqué.
+8. Un personnage éliminé ne peut pas réapparaître sans explication.
+9. Les actions doivent respecter les conséquences des scènes précédentes.
+10. Les dialogues doivent être naturels, distincts et adaptés
+    à la personnalité des personnages.
+11. La durée des scènes doit correspondre à leur complexité.
+12. La somme des durées doit correspondre à la durée totale.
+13. N'ajoute pas de personnages importants sans nécessité narrative.
+14. Ne remplace pas une action demandée par une action différente.
+15. Respecte toutes les consignes spécifiques de l'utilisateur.
+
+FORMAT JSON OBLIGATOIRE :
+
+{{
+  "title": "Titre de l'histoire",
+  "genre": "Genre",
+  "visual_style": "Description du style visuel général",
+  "story_summary": "Résumé de l'histoire",
+  "character_profiles": [
+    {{
+      "name": "Nom du personnage",
+      "appearance": "Apparence physique détaillée",
+      "clothing": "Vêtements précis",
+      "personality": "Personnalité",
+      "abilities": "Capacités ou compétences",
+      "voice": "Caractéristiques de la voix"
+    }}
+  ],
+  "scenes": [
+    {{
+      "scene_id": 1,
+      "duration_seconds": 8,
+      "location": "Lieu précis",
+      "characters": ["Nom du personnage"],
+      "action": "Description détaillée de ce qui se passe visuellement",
+      "dialogue": [
+        {{
+          "character": "Nom du personnage",
+          "line": "Texte réellement prononcé",
+          "delivery": "Intention et émotion de la voix"
+        }}
+      ],
+      "camera": "Cadrage, mouvement et angle de caméra",
+      "sound": {{
+        "ambience": "Ambiance sonore",
+        "effects": ["Effet sonore"],
+        "music": "Indication musicale"
+      }},
+      "continuity": "État des personnages, objets et événements à conserver"
+    }}
+  ]
+}}
+
+CONTRAINTES DE SORTIE :
+
+- Retourne exactement {scene_count} scènes.
+- Respecte l'ordre chronologique.
+- Utilise des durées positives.
+- Les dialogues doivent être des listes d'objets.
+- Si personne ne parle, retourne une liste dialogue vide.
+- Si aucun effet sonore n'est nécessaire, retourne une liste vide.
+- Les descriptions d'action ne doivent jamais être prononcées.
+- N'ajoute aucun commentaire en dehors du JSON.
+"""
+
+    raw = _call_ollama(
+        prompt=prompt,
+        ollama_url=ollama_url,
+        model=model,
+        num_predict=min(8000, max(4000, scene_count * 650)),
+        timeout=600,
+        json_mode=True,
+    )
+
+    try:
+        story = json.loads(raw)
+    except json.JSONDecodeError:
+        start = raw.find("{")
+        end = raw.rfind("}")
+
+        if start < 0 or end <= start:
+            raise RuntimeError(
+                "Le moteur n'a pas retourné un scénario JSON valide."
+            )
+
+        story = json.loads(raw[start:end + 1])
+
+    if not isinstance(story, dict):
+        raise ValueError("Le scénario retourné n'est pas un objet JSON.")
+
+    scenes = story.get("scenes")
+
+    if not isinstance(scenes, list):
+        raise ValueError("Le scénario ne contient pas de liste de scènes.")
+
+    if len(scenes) != scene_count:
+        raise ValueError(
+            f"Nombre de scènes incorrect : {len(scenes)} "
+            f"au lieu de {scene_count}."
+        )
+
+    profiles = story.get("character_profiles", [])
+
+    if not isinstance(profiles, list):
+        profiles = []
+
+    normalized_scenes = []
+
+    for index, scene in enumerate(scenes, start=1):
+        if not isinstance(scene, dict):
+            raise ValueError(f"La scène {index} est invalide.")
+
+        action = str(scene.get("action", "")).strip()
+        location = str(scene.get("location", "")).strip()
+
+        if not action or not location:
+            raise ValueError(
+                f"La scène {index} doit avoir une action et un lieu."
+            )
+
+        characters = scene.get("characters", [])
+        dialogue = scene.get("dialogue", [])
+        sound = scene.get("sound", {})
+
+        if not isinstance(characters, list):
+            characters = []
+
+        if not isinstance(dialogue, list):
+            dialogue = []
+
+        if not isinstance(sound, dict):
+            sound = {}
+
+        clean_dialogue = []
+
+        for line in dialogue:
+            if not isinstance(line, dict):
+                continue
+
+            character = str(line.get("character", "")).strip()
+            spoken_text = str(line.get("line", "")).strip()
+
+            if character and spoken_text:
+                clean_dialogue.append({
+                    "character": character,
+                    "line": spoken_text,
+                    "delivery": str(
+                        line.get("delivery", "Natural")
+                    ).strip(),
+                })
+
+        effects = sound.get("effects", [])
+
+        if not isinstance(effects, list):
+            effects = []
+
+        try:
+            scene_duration = float(
+                scene.get("duration_seconds", 0)
+            )
+        except (TypeError, ValueError):
+            scene_duration = 0
+
+        if scene_duration <= 0:
+            scene_duration = duration / scene_count
+
+        normalized_scenes.append({
+            "scene_id": index,
+            "duration_seconds": scene_duration,
+            "location": location,
+            "characters": [
+                str(name).strip()
+                for name in characters
+                if str(name).strip()
+            ],
+            "action": action,
+            "dialogue": clean_dialogue,
+            "camera": str(scene.get("camera", "")).strip(),
+            "sound": {
+                "ambience": str(sound.get("ambience", "")).strip(),
+                "effects": [
+                    str(effect).strip()
+                    for effect in effects
+                    if str(effect).strip()
+                ],
+                "music": str(sound.get("music", "")).strip(),
+            },
+            "continuity": str(
+                scene.get("continuity", "")
+            ).strip(),
+        })
+
+    # Ajuste les durées proportionnellement pour obtenir
+    # exactement la durée demandée.
+    total_scene_duration = sum(
+        scene["duration_seconds"]
+        for scene in normalized_scenes
+    )
+
+    if total_scene_duration <= 0:
+        raise ValueError("Durée totale des scènes invalide.")
+
+    for scene in normalized_scenes:
+        scene["duration_seconds"] = round(
+            scene["duration_seconds"] * duration / total_scene_duration,
+            2,
+        )
+
+    # Corrige le léger écart éventuel dû aux arrondis.
+    difference = round(
+        duration - sum(
+            scene["duration_seconds"]
+            for scene in normalized_scenes
+        ),
+        2,
+    )
+
+    normalized_scenes[-1]["duration_seconds"] = round(
+        normalized_scenes[-1]["duration_seconds"] + difference,
+        2,
+    )
+
+    story["character_profiles"] = profiles
+    story["scenes"] = normalized_scenes
+    story["duration_seconds"] = duration
+
+    print(
+        f"[STORY ENGINE] Scénario validé : "
+        f"{len(normalized_scenes)} scènes."
+    )
+
+    print(
+        f"[STORY ENGINE] Personnages : {len(profiles)}."
+    )
+
+    print(
+        "[STORY ENGINE] Durée totale : "
+        f"{sum(s['duration_seconds'] for s in normalized_scenes):.2f}s"
+    )
+
+    return story

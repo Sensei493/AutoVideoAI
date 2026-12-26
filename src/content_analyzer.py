@@ -7,8 +7,7 @@ import urllib.request
 import urllib.error
 from typing import Any
 
-OLLAMA_URL = "http://localhost:11434/api/generate"
-MODEL = "qwen2.5:3b"
+from config import OLLAMA_URL, OLLAMA_MODEL
 
 VALID_TYPES = {"story", "joke", "fight", "explainer", "documentary", "other"}
 VALID_MODES = {"keep", "reduce", "optional", "remove"}
@@ -50,7 +49,7 @@ def _is_animal_content(topic: str, script: str) -> bool:
 
 def _ollama_json(prompt: str, timeout: int = 120) -> dict[str, Any]:
     payload = {
-        "model": MODEL,
+        "model": OLLAMA_MODEL,
         "prompt": prompt,
         "stream": False,
         "format": "json",

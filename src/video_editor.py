@@ -89,81 +89,112 @@ def _scene_words(scene: dict) -> list[str]:
     ]
 
 
-def _build_timeline(
-    scenes: list[dict],
-    word_timings: list[dict] | None,
-    total_duration: float,
-) -> list[dict]:
-    """Associe chaque scene a une portion de la narration."""
-
+def _build_timeline(scenes, word_timings, total_duration):
+    """Construit une timeline contenant les données complètes de chaque scène."""
     if not scenes:
-        raise ValueError("Le plan de scenes est vide.")
+        raise ValueError("Aucune scène à monter.")
+    if total_duration <= 0:
+        raise ValueError("La durée totale doit être positive.")
 
-    timeline = []
-    valid_timings = [
-        item for item in (word_timings or [])
-        if item.get("text")
-        and float(item.get("duration", 0)) > 0
-    ]
+    def make_entry(scene, start, end):
+        entry = dict(scene)
+        entry.update({
+            "scene": scene,
+            "start": float(start),
+            "end": float(end),
+            "duration": float(end) - float(start),
+        })
+        return entry
 
-    if valid_timings:
-        cursor = 0
+    has_real_timings = all(
+        scene.get("scene_start") is not None
+        and scene.get("scene_end") is not None
+        for scene in scenes
+    )
 
-        for index, scene in enumerate(scenes):
-            words = _scene_words(scene)
-            count = len(words)
+    if has_real_timings:
+        timeline = []
 
-            if index == len(scenes) - 1:
-                selected = valid_timings[cursor:]
-            else:
-                selected = valid_timings[cursor:cursor + count]
+        for scene in scenes:
+            start = max(0.0, float(scene["scene_start"]))
+            end = min(float(total_duration), float(scene["scene_end"]))
 
-            if not selected:
-                break
+            if end <= start:
+                raise ValueError(
+                    f"Timing invalide pour la scène {scene.get('scene_id', '?')}."
+                )
 
-            start = float(selected[0]["start"])
-            end = (
-                float(selected[-1]["start"])
-                + float(selected[-1]["duration"])
-            )
+            timeline.append(make_entry(scene, start, end))
 
-            timeline.append({
-                **scene,
-                "start": max(0.0, start),
-                "end": min(total_duration, end),
-                "duration": max(0.1, min(total_duration, end) - start),
+        for previous, current in zip(timeline, timeline[1:]):
+            if current["start"] < previous["end"] - 0.05:
+                raise ValueError("Chevauchement entre deux scènes.")
+
+        return timeline
+
+    valid_timings = []
+
+    for item in (word_timings or []):
+        try:
+            start = float(item.get("start", 0))
+            duration = float(item.get("duration", 0))
+        except (TypeError, ValueError):
+            continue
+
+        if item.get("text") and duration > 0:
+            valid_timings.append({
+                **item,
+                "start": start,
+                "duration": duration,
             })
 
-            cursor += len(selected)
+    word_counts = [
+        len(str(scene.get("narration", "")).split())
+        for scene in scenes
+    ]
 
-        # Si certaines scenes n'ont pas ete associees aux mots,
-        # on repart sur une repartition proportionnelle.
-        if len(timeline) == len(scenes):
+    if (
+        valid_timings
+        and all(count > 0 for count in word_counts)
+        and sum(word_counts) == len(valid_timings)
+    ):
+        timeline = []
+        cursor = 0
+
+        for scene, count in zip(scenes, word_counts):
+            scene_words = valid_timings[cursor:cursor + count]
+            cursor += count
+
+            start = scene_words[0]["start"]
+            end = scene_words[-1]["start"] + scene_words[-1]["duration"]
+
+            timeline.append(make_entry(scene, start, end))
+
+        if timeline:
             return timeline
 
-    # Secours : repartition selon le nombre de mots par scene.
-    weights = [max(1, len(_scene_words(scene))) for scene in scenes]
-    total_weight = sum(weights)
+    weights = []
 
+    for scene, word_count in zip(scenes, word_counts):
+        weight = float(scene.get("duration_seconds", 0) or 0)
+        weights.append(weight if weight > 0 else max(1, word_count))
+
+    total_weight = sum(weights) or len(scenes)
+    timeline = []
     cursor = 0.0
 
-    for scene, weight in zip(scenes, weights):
-        duration = total_duration * weight / total_weight
+    for index, (scene, weight) in enumerate(zip(scenes, weights)):
+        start = cursor
 
-        timeline.append({
-            **scene,
-            "start": cursor,
-            "end": cursor + duration,
-            "duration": duration,
-        })
+        if index == len(scenes) - 1:
+            end = float(total_duration)
+        else:
+            end = start + float(total_duration) * weight / total_weight
 
-        cursor += duration
-
-    timeline[-1]["end"] = total_duration
-    timeline[-1]["duration"] = total_duration - timeline[-1]["start"]
+        timeline.append(make_entry(scene, start, end))
+        cursor = end
 
     return timeline
-
 
 def _selected_media(scene: dict) -> Path:
     """Recupere le chemin du media choisi par visual_matcher."""
@@ -220,25 +251,102 @@ def _escape_subtitle_path(path: Path) -> str:
     )
 
 
-def _visual_filter(index: int, media_type: str, duration: float,
-                   motion: str) -> str:
-    """Prepare une scene au format vertical."""
+
+def _visual_filter(
+    index: int,
+    media_type: str,
+    duration: float,
+    motion: str,
+    scene: dict | None = None,
+) -> str:
+    """Prépare une scène verticale avec un mouvement adapté à sa caméra."""
+
+    scene = scene or {}
+
+    camera = str(scene.get("camera", "")).lower()
+    action = str(scene.get("action", "")).lower()
+    description = f"{camera} {action}"
 
     if media_type == "image":
         if motion == "fast":
-            zoom = "min(1+0.00075*on,1.18)"
+            speed = 0.00055
+            maximum_zoom = 1.16
         elif motion == "slow":
-            zoom = "min(1+0.00018*on,1.08)"
+            speed = 0.00025
+            maximum_zoom = 1.08
         else:
-            zoom = "min(1+0.00035*on,1.12)"
+            speed = 0.00038
+            maximum_zoom = 1.12
+
+        zoom_out_terms = (
+            "wide shot", "plan large", "plan d'ensemble",
+            "plan general", "plan général", "pull back",
+            "dolly out", "zoom out", "recul",
+        )
+
+        zoom_in_terms = (
+            "close-up", "close up", "gros plan",
+            "push in", "dolly in", "zoom in",
+            "rapprochement", "avance vers",
+        )
+
+        left_terms = (
+            "pan left", "travelling left", "vers la gauche",
+            "panoramique gauche", "gauche",
+        )
+
+        right_terms = (
+            "pan right", "travelling right", "vers la droite",
+            "panoramique droite", "droite",
+        )
+
+        up_terms = (
+            "tilt up", "vers le haut", "panoramique vertical haut",
+        )
+
+        down_terms = (
+            "tilt down", "vers le bas", "panoramique vertical bas",
+        )
+
+        if any(term in description for term in zoom_out_terms):
+            zoom = (
+                f"max(1.0,{maximum_zoom:.3f}-"
+                f"{speed:.6f}*on)"
+            )
+        else:
+            zoom = f"min(1+{speed:.6f}*on,{maximum_zoom:.3f})"
+
+        frame_count = max(1.0, duration * VIDEO_FPS)
+        progress = f"min(on/{frame_count:.2f},1)"
+
+        horizontal = "(iw-iw/zoom)/2"
+        vertical = "(ih-ih/zoom)/2"
+
+        if any(term in description for term in left_terms):
+            horizontal = (
+                f"(iw-iw/zoom)*(1-{progress})"
+            )
+        elif any(term in description for term in right_terms):
+            horizontal = (
+                f"(iw-iw/zoom)*{progress}"
+            )
+
+        if any(term in description for term in up_terms):
+            vertical = (
+                f"(ih-ih/zoom)*{progress}"
+            )
+        elif any(term in description for term in down_terms):
+            vertical = (
+                f"(ih-ih/zoom)*(1-{progress})"
+            )
 
         return (
             f"[{index}:v]"
             "scale=1200:2134:force_original_aspect_ratio=increase,"
             "crop=1200:2134,"
             f"zoompan=z='{zoom}':"
-            "x='iw/2-(iw/zoom/2)':"
-            "y='ih/2-(ih/zoom/2)':"
+            f"x='{horizontal}':"
+            f"y='{vertical}':"
             "d=1:"
             f"s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:"
             f"fps={VIDEO_FPS},"
@@ -269,7 +377,6 @@ def _visual_filter(index: int, media_type: str, duration: float,
         "setsar=1,format=yuv420p,"
         f"settb=AVTB[scene{index}]"
     )
-
 
 def _narration_volume_expression(
     timeline: list[dict],
@@ -434,6 +541,7 @@ def render_video(
                 media_type,
                 scene["duration"],
                 motion,
+                scene=scene,
             )
         )
 

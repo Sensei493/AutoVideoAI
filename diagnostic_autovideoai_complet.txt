@@ -1,0 +1,252 @@
+==================================================
+       AUTOVIDEOAI - DIAGNOSTIC COMPLET
+==================================================
+Thu Dec 24 02:23:54 AM WAT 2026
+Projet : /home/harry/Documents/AutoVideoAI
+
+==================================================
+ 1. SYSTEME ET MATERIEL
+==================================================
+Linux yannel 7.0.0-44-generic #44-Ubuntu SMP PREEMPT_DYNAMIC Fri Nov  6 02:38:04 UTC 2026 x86_64 GNU/Linux
+Distributor ID:	Ubuntu
+Description:	Ubuntu 26.04.1 LTS
+Release:	26.04
+Codename:	resolute
+               total        used        free      shared  buff/cache   available
+Mem:            14Gi       6.2Gi       846Mi       735Mi       9.2Gi       8.8Gi
+Swap:          4.0Gi       1.7Gi       2.3Gi
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1       457G  401G   33G  93% /
+CPU(s):                                  8
+On-line CPU(s) list:                     0-7
+Model name:                              Intel(R) Core(TM) i7-7920HQ CPU @ 3.10GHz
+CPU(s) scaling MHz:                      21%
+NUMA node0 CPU(s):                       0-7
+Thu Dec 24 02:23:54 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 580.178.04             Driver Version: 580.178.04     CUDA Version: 13.0     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  Quadro M2200                   Off |   00000000:01:00.0 Off |                  N/A |
+| N/A   45C    P8            N/A  /  103W |      48MiB /   4096MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|    0   N/A  N/A            7542      G   /usr/bin/gnome-shell                      0MiB |
+|    0   N/A  N/A          103082      C   python                                   40MiB |
++-----------------------------------------------------------------------------------------+
+
+==================================================
+ 2. OUTILS SYSTEME
+==================================================
+[OK] python3 : /usr/bin/python3
+[ABSENT] python
+[OK] pip3 : /usr/bin/pip3
+[OK] git : /usr/bin/git
+[OK] ffmpeg : /usr/bin/ffmpeg
+[OK] ollama : /usr/local/bin/ollama
+[OK] node : /home/harry/.nvm/versions/node/v24.22.1/bin/node
+[OK] npm : /home/harry/.nvm/versions/node/v24.22.1/bin/npm
+[ABSENT] n8n
+[OK] docker : /usr/bin/docker
+[ABSENT] rhubarb
+[ABSENT] realesrgan-ncnn-vulkan
+[ABSENT] rife
+
+==================================================
+ 3. OLLAMA ET MODELES LLM
+==================================================
+ollama version is 0.40.24
+NAME          ID              SIZE      MODIFIED     
+qwen3.5:4b    d8b0f5e9760c    3.3 GB    33 hours ago    
+qwen3:14b     bdbd181c33f2    9.3 GB    34 hours ago    
+qwen2.5:3b    357c53fb659c    1.9 GB    4 days ago      
+active
+
+==================================================
+ 4. FFMPEG
+==================================================
+ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers
+built with gcc 15 (Ubuntu 15.2.0-13ubuntu3)
+configuration: --prefix=/usr --extra-version=3ubuntu2 --toolchain=hardened --libdir=/usr/lib/x86_64-linux-gnu --incdir=/usr/include/x86_64-linux-gnu --arch=amd64 --enable-gpl --disable-stripping --disable-pocketsphinx --disable-libcaca --disable-libmfx --disable-omx --enable-gnutls --enable-libaom --enable-libass --enable-libbs2b --enable-libcdio --enable-libcodec2 --enable-libdav1d --enable-libflite --enable-libfontconfig --enable-libfreetype --enable-libfribidi --enable-libglslang --enable-libgme --enable-libgsm --enable-libharfbuzz --enable-libmp3lame --enable-libmysofa --enable-libopenjpeg --enable-libopenmpt --enable-libopus --enable-librubberband --enable-libshine --enable-libsnappy --enable-libsoxr --enable-libspeex --enable-libtheora --enable-libtwolame --enable-libvidstab --enable-libvorbis --enable-libvpx --enable-libwebp --enable-libx265 --enable-libxml2 --enable-libxvid --enable-libzimg --enable-openal --enable-opencl --enable-opengl --disable-sndio --enable-libvpl --enable-libdc1394 --enable-libdrm --enable-libiec61883 --enable-chromaprint --enable-frei0r --enable-ladspa --enable-libbluray --enable-libdvdnav --enable-libdvdread --enable-libjack --enable-libjxl --enable-libpulse --enable-librabbitmq --enable-librist --enable-libsrt --enable-libssh --enable-libsvtav1 --enable-libx264 --enable-libzmq --enable-libzvbi --enable-lv2 --enable-sdl2 --enable-libplacebo --enable-librav1e --enable-librsvg --enable-shared
+libavutil      60.  8.100 / 60.  8.100
+libavcodec     62. 11.100 / 62. 11.100
+
+==================================================
+ 5. COMFYUI
+==================================================
+7a2fcaf02 [Partner Nodes] feat(Meta): add Muse Video 2 nodes and Muse Image 2 (#18553)
+Version Python de ComfyUI :
+Python 3.11.18
+
+--- Dependances ComfyUI ---
+No broken requirements found.
+
+--- Versions et imports ComfyUI ---
+[INSTALLE] torch: 2.6.0+cu124
+[INSTALLE] torchvision: 0.21.0+cu124
+[INSTALLE] torchaudio: 2.6.0+cu124
+[ABSENT] comfyui
+[INSTALLE] comfy-kitchen: 0.2.44
+[INSTALLE] comfy-aimdo: 0.6.2
+[ABSENT] opencv-python
+[INSTALLE] opencv-python-headless: 5.1.0.95
+[INSTALLE] matplotlib: 3.11.2
+[INSTALLE] scikit-image: 0.26.0
+[INSTALLE] onnxruntime: 1.32.0
+[ABSENT] onnxruntime-gpu
+[INSTALLE] transformers: 5.27.1
+[ABSENT] accelerate
+[INSTALLE] safetensors: 0.8.0
+[INSTALLE] numpy: 2.4.6
+[INSTALLE] Pillow: 13.0.0
+[INSTALLE] scipy: 1.17.1
+[INSTALLE] torchsde: 0.2.6
+[INSTALLE] einops: 0.8.2
+
+--- Tests GPU ---
+Torch: 2.6.0+cu124
+CUDA disponible: True
+GPU: Quadro M2200
+VRAM: 3.94 Go
+
+--- Tests imports ---
+[OK] cv2: 5.1.0
+[OK] matplotlib: 3.11.2
+[OK] skimage: 0.26.0
+[OK] onnxruntime: 1.32.0
+Providers: ['AzureExecutionProvider', 'CPUExecutionProvider']
+
+==================================================
+ 6. CUSTOM NODES
+==================================================
+[PRESENT] ComfyUI-Advanced-ControlNet
+27a67fe Merge pull request #258 from Kosinkadink/chore/bump-version-1.6.0
+[PRESENT] ComfyUI-AnimateDiff-Evolved
+9257651 Merge pull request #579 from Kosinkadink/chore/bump-version-1.6.0
+[PRESENT] ComfyUI_IPAdapter_plus
+a0f451a wording
+[PRESENT] comfyui_controlnet_aux
+31f5a05 Merge pull request #641 from excosy/main
+
+==================================================
+ 7. MODELES COMFYUI
+==================================================
+
+--- checkpoints ---
+11G	/home/harry/Documents/AutoVideoAI/ComfyUI/models/checkpoints
+animagine-xl-4.0.safetensors (6938434056 octets)
+Anything-v5.0-PRT.safetensors (2132625616 octets)
+DreamShaper_8_pruned.safetensors (2132625894 octets)
+put_checkpoints_here (0 octets)
+
+--- controlnet ---
+4.0K	/home/harry/Documents/AutoVideoAI/ComfyUI/models/controlnet
+put_controlnets_and_t2i_here (0 octets)
+
+--- animatediff_models ---
+1.7G	/home/harry/Documents/AutoVideoAI/ComfyUI/models/animatediff_models
+mm_sd_v15_v2.ckpt (1817888431 octets)
+
+--- ipadapter ---
+94M	/home/harry/Documents/AutoVideoAI/ComfyUI/models/ipadapter
+ip-adapter-plus_sd15.safetensors (98183288 octets)
+
+--- clip_vision ---
+2.4G	/home/harry/Documents/AutoVideoAI/ComfyUI/models/clip_vision
+CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors (2528373448 octets)
+put_clip_vision_models_here (0 octets)
+
+--- loras ---
+4.0K	/home/harry/Documents/AutoVideoAI/ComfyUI/models/loras
+put_loras_here (0 octets)
+
+--- vae ---
+4.0K	/home/harry/Documents/AutoVideoAI/ComfyUI/models/vae
+put_vae_here (0 octets)
+
+--- upscale_models ---
+4.0K	/home/harry/Documents/AutoVideoAI/ComfyUI/models/upscale_models
+put_esrgan_and_other_upscale_models_here (0 octets)
+
+==================================================
+ 8. WORKFLOWS
+==================================================
+/home/harry/Documents/AutoVideoAI/ComfyUI/tests-unit/server_test/test_ws_workflow_metadata.py
+/home/harry/Documents/AutoVideoAI/ComfyUI/default_workflow.json
+
+==================================================
+ 9. KOKORO - ENVIRONNEMENT PYTHON 3.12
+==================================================
+Python 3.12.16
+No broken requirements found.
+[INSTALLE] kokoro: 0.9.4
+[INSTALLE] torch: 2.16.0+cpu
+[INSTALLE] soundfile: 0.14.0
+[INSTALLE] numpy: 2.5.5
+[INSTALLE] transformers: 5.27.1
+CUDA Kokoro: False
+[OK] Import Kokoro
+
+==================================================
+ 10. AUTRES ENVIRONNEMENTS PYTHON
+==================================================
+[PRESENT] /home/harry/Documents/AutoVideoAI/.venv
+Python 3.14.4
+[PRESENT] /home/harry/Documents/AutoVideoAI/.venv-kokoro
+Python 3.14.4
+[PRESENT] /home/harry/Documents/AutoVideoAI/ComfyUI/.venv-python314-backup
+Python 3.14.4
+
+==================================================
+ 11. AUTOMATISATION
+==================================================
+v24.22.1
+12.2.1
+Docker version 29.10.1, build c48360f
+Docker Compose version v5.8.1
+CONTAINER ID   IMAGE                                                     COMMAND                  CREATED        STATUS                      PORTS                                                                                                                                  NAMES
+cd27dc1d3045   redis:7-alpine                                            "docker-entrypoint.s…"   2 months ago   Up 14 hours                 0.0.0.0:6380->6379/tcp, [::]:6380->6379/tcp                                                                                            food-service-redis
+c5e2ac800946   postgis/postgis:16-3.5-alpine                             "docker-entrypoint.s…"   2 months ago   Up 14 hours                 0.0.0.0:5460->5432/tcp, [::]:5460->5432/tcp                                                                                            food-service-postgres
+9decd44441d4   apache/kafka:4.1.0                                        "/__cacert_entrypoin…"   2 months ago   Up 14 hours                 0.0.0.0:9092->9092/tcp, [::]:9092->9092/tcp                                                                                            food-service-kafka
+e3f42897f873   quay.io/minio/aistor/minio:RELEASE.2026-09-19T17-05-25Z   "/usr/bin/docker-ent…"   2 months ago   Up 14 hours                 0.0.0.0:9010->9000/tcp, [::]:9010->9000/tcp, 0.0.0.0:9011->9001/tcp, [::]:9011->9001/tcp                                               food-service-minio
+d0dc2a8b6b6a   cf78e76683b9                                              "docker-entrypoint.s…"   4 months ago   Exited (255) 4 months ago   0.0.0.0:5459->5432/tcp, [::]:5459->5432/tcp                                                                                            authuser-db
+76294ed3ac96   mysql:8                                                   "docker-entrypoint.s…"   5 months ago   Exited (0) 5 months ago                                                                                                                                            mysql
+80093647129d   postgres:17                                               "docker-entrypoint.s…"   5 months ago   Exited (0) 5 months ago                                                                                                                                            postgres
+a632a39f8212   gcr.io/k8s-minikube/kicbase:v0.0.50                       "/usr/local/bin/entr…"   5 months ago   Exited (255) 5 months ago   127.0.0.1:32768->22/tcp, 127.0.0.1:32769->2376/tcp, 127.0.0.1:32770->5000/tcp, 127.0.0.1:32771->8443/tcp, 127.0.0.1:32772->32443/tcp   minikube
+1a754643cf85   mongo:latest                                              "docker-entrypoint.s…"   5 months ago   Exited (139) 5 months ago                                                                                                                                          mongodb
+f31fbdabc92b   hello-world                                               "/hello"                 5 months ago   Exited (0) 5 months ago                                                                                                                                            festive_antonelli
+
+==================================================
+ 12. FICHIERS ET OUTILS DU PROJET
+==================================================
+ComfyUI/pyproject.toml
+ComfyUI/requirements.txt
+ComfyUI/README.md
+requirements.txt
+README.md
+
+==================================================
+ 13. ESPACE DISQUE ET CACHES
+==================================================
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sda1       457G  401G   33G  93% /
+25G	/home/harry/Documents/AutoVideoAI
+3.0G	/home/harry/.cache/pip
+313M	/home/harry/.cache/huggingface
+8.0K	/home/harry/.ollama
+
+==================================================
+ 14. FIN DU DIAGNOSTIC
+==================================================
+Rapport : /home/harry/Documents/AutoVideoAI/diagnostic_autovideoai_complet.txt
+Aucune installation ou suppression effectuee.
+==================================================

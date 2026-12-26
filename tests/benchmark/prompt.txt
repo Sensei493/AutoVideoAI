@@ -1,0 +1,17 @@
+Tu es un scénariste professionnel spécialisé dans les animes.
+
+Écris une scène de combat d'environ 30 secondes entre deux personnages originaux.
+
+Contraintes :
+- Exactement deux personnages.
+- Des noms cohérents et conservés du début à la fin.
+- Un décor précis et visuellement intéressant.
+- Des mouvements de combat dynamiques et compréhensibles.
+- Des dialogues naturels en français parlé.
+- Une personnalité distincte pour chaque personnage.
+- Une progression logique du combat et une fin marquante.
+- Environ 120 à 160 mots.
+- Aucun commentaire sur ta méthode de travail.
+- Aucun raisonnement, aucune introduction et aucune conclusion hors scène.
+
+Réponds uniquement avec la scène.
